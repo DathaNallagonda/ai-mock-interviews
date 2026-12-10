@@ -3,4 +3,7 @@ maxUploadSize = 10
 
 [theme]
 base = "light"
-primaryColor = "#1f6feb"
+primaryColor = "#1D2B64"
+backgroundColor = "#F7F9FD"
+secondaryBackgroundColor = "#EDF1F9"
+textColor = "#23262E"
