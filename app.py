@@ -463,8 +463,16 @@ def get_livemic():
 
 
 def gd_live_panel():
-    from streamlit_webrtc import WebRtcMode, webrtc_streamer
-
+    try:
+        from streamlit_webrtc import WebRtcMode, webrtc_streamer
+    except ImportError:
+        st.warning(
+            "The live microphone needs one more package. Stop the app, run "
+            "`pip install -r requirements.txt`, and start it again. Until then, record each point and send it."
+        )
+        ss.gd_live = False
+        st.button("Record and send instead", type="primary")
+        return
     mic = get_livemic()
     ctx = webrtc_streamer(
         key="gd_live_mic",
@@ -676,7 +684,11 @@ def gd_feedback_screen():
 
 
 def camera_panel(key):
-    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+    try:
+        from streamlit_webrtc import WebRtcMode, webrtc_streamer
+    except ImportError:
+        st.warning("The camera needs one more package. Run `pip install -r requirements.txt` and restart the app.")
+        return None
 
     try:
         tracker = get_tracker()
