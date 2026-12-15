@@ -70,7 +70,8 @@ Return strict JSON:
 move: one of builds_on, counters, new_point, summary, repeat, off_topic
 refers_to: first name of the participant they responded to, or ""
 quality: 0-10, for relevance, clarity and how much it moves the discussion forward
-note: one short sentence of feedback spoken to the candidate"""
+note: one short sentence of feedback spoken to the candidate
+If interrupted is set, the candidate cut that speaker off mid-sentence. In a GD a short, polite cut-in that adds something is fine; cutting someone off to repeat a point or without acknowledging them should lower quality and be mentioned in the note."""
 
 REVIEW_SYSTEM = """You review a candidate's performance in an Indian campus placement group discussion.
 Return strict JSON:
@@ -129,7 +130,8 @@ def transcript_text(turns: list[dict[str, Any]], candidate_name: str, last: int 
     lines = []
     for turn in turns[-last:]:
         speaker = candidate_name if turn["speaker"] == CANDIDATE else turn["speaker"]
-        lines.append(f"{speaker}: {turn['text']}")
+        tail = " (cut off)" if turn.get("cut_off") else ""
+        lines.append(f"{speaker}: {turn['text']}{tail}")
     return "\n".join(lines)
 
 
@@ -188,11 +190,12 @@ def seat_says(llm: TextModel, seat: dict[str, Any], state: GDState) -> str:
     return llm.text(system, user, max_tokens=160) or "I agree with some of that, but we need to think about the practical side too."
 
 
-def judge(llm: ChatModel, state: GDState, text: str) -> dict[str, Any]:
+def judge(llm: ChatModel, state: GDState, text: str, interrupted: str = "") -> dict[str, Any]:
     context = {
         "topic": state["topic"],
         "discussion_before": transcript_text(state["turns"], state["candidate_name"]),
         "candidate_said": text,
+        "interrupted": interrupted,
     }
     try:
         raw = llm.json(JUDGE_SYSTEM, json.dumps(context), max_tokens=200)
@@ -227,7 +230,8 @@ def build_gd_graph(
             "text": text,
             "audio_index": pending.get("audio_index"),
             "fluency": fluency.analyze(words, settings).to_dict() if words else None,
-            "judgment": judge(moderator, state, text),
+            "judgment": judge(moderator, state, text, pending.get("interrupted", "")),
+            "interrupted": pending.get("interrupted", ""),
             "invited": state.get("awaiting", False),
             "position": len(discussion_turns(state["turns"])),
         }
@@ -276,8 +280,40 @@ def build_gd_graph(
     return graph.compile()
 
 
-def speak_turn(app, state: GDState, text: str, words: list[dict[str, Any]], audio_index: int | None = None) -> GDState:
-    return app.invoke({**state, "pending": {"text": text, "words": words, "audio_index": audio_index}})
+def speak_turn(
+    app,
+    state: GDState,
+    text: str,
+    words: list[dict[str, Any]],
+    audio_index: int | None = None,
+    interrupted: str = "",
+) -> GDState:
+    pending = {"text": text, "words": words, "audio_index": audio_index, "interrupted": interrupted}
+    return app.invoke({**state, "pending": pending})
+
+
+def cut_off(state: GDState, index: int, fraction: float) -> tuple[GDState, str]:
+    turns = list(state["turns"])
+    if not 0 <= index < len(turns) or turns[index]["speaker"] == CANDIDATE:
+        return state, ""
+    turn = dict(turns[index])
+    words = turn["text"].split()
+    keep = max(1, int(round(len(words) * max(0.0, min(1.0, fraction)))))
+    turn.update(text=" ".join(words[:keep]), full_text=turn.get("full_text", turn["text"]), cut_off=True)
+    turns[index] = turn
+    name = "" if turn["kind"] == "moderator" else turn["speaker"]
+    return {**state, "turns": turns}, name
+
+
+def drop_unheard(state: GDState, heard: int) -> GDState:
+    turns = list(state["turns"])
+    while len(turns) > heard + 1 and turns[-1]["speaker"] != CANDIDATE:
+        turns.pop()
+    return {**state, "turns": turns, "awaiting": False}
+
+
+def interruptions(state: GDState) -> list[str]:
+    return [t["interrupted"] for t in state["turns"] if t["speaker"] == CANDIDATE and t.get("interrupted")]
 
 
 def continue_turn(app, state: GDState) -> GDState:

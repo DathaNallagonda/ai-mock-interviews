@@ -183,7 +183,7 @@ def gd_feed(turns: list[dict], candidate_name: str, fillers: list[str], latest: 
         else:
             who = turn["speaker"].split()[0] if turn["kind"] != "moderator" else "Moderator"
             cls = "mod" if turn["kind"] == "moderator" else "seat"
-            said = html.escape(turn["text"])
+            said = html.escape(turn["text"]) + (" —" if turn.get("cut_off") else "")
         lines.append(f'<div class="mi-line {cls}"><div class="who">{html.escape(who)}</div><div class="said">{said}</div></div>')
     if not lines:
         return ""

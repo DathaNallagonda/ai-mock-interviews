@@ -101,3 +101,31 @@ def test_talk_share_ignores_moderator():
         {"speaker": "Arjun Reddy", "kind": "seat", "text": "three four"},
     ]
     assert talk_share(turns) == 0.5
+
+
+def test_cut_off_truncates_the_seat_and_tags_the_candidate_turn():
+    from mockint import gd
+
+    state = gd.start_gd("Is UPI replacing cash?", gd.default_seats(3), "Ananya Rao")
+    state["turns"].append({"speaker": "Arjun Reddy", "kind": "seat", "text": "one two three four five six seven eight nine ten"})
+    state["turns"].append({"speaker": "Kavya Nair", "kind": "seat", "text": "never heard"})
+    state = gd.drop_unheard(state, 1)
+    assert state["turns"][-1]["speaker"] == "Arjun Reddy"
+    state, name = gd.cut_off(state, 1, 0.3)
+    assert name == "Arjun Reddy" and state["turns"][1]["text"] == "one two three" and state["turns"][1]["cut_off"]
+    assert "(cut off)" in gd.transcript_text(state["turns"], "Ananya Rao")
+    seen = {}
+
+    class Judge:
+        def json(self, system, user, max_tokens=800):
+            seen.setdefault("user", user)
+            return {"move": "counters", "refers_to": "Arjun", "quality": 7, "note": "ok"}
+
+        def text(self, system, user, max_tokens=300):
+            return "Fair point."
+
+    app = gd.build_gd_graph(Judge(), lambda i: Judge(), Settings(), sleep=lambda s: None)
+    state = gd.speak_turn(app, state, "Sorry Arjun, but cash still matters in villages.", [], interrupted=name)
+    mine = [t for t in state["turns"] if t["speaker"] == gd.CANDIDATE][0]
+    assert mine["interrupted"] == "Arjun Reddy" and '"interrupted": "Arjun Reddy"' in seen["user"]
+    assert gd.interruptions(state) == ["Arjun Reddy"]

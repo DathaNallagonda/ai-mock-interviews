@@ -1,6 +1,7 @@
 import html
 from datetime import datetime, timezone
 
+import numpy as np
 import streamlit as st
 
 from mockint import body as body_mod
@@ -11,11 +12,15 @@ from mockint.config import get_settings
 from mockint.controls import check_answer, format_seconds
 from mockint import adaptive
 from mockint.experienced import bank_for_mode
+from mockint.livemic import LiveMic, decode_to_pcm
 from mockint.notes import NotesIndex, notes_questions
 from mockint.store import clear_resume_cache
 from mockint.gd import (
     CANDIDATE,
     MODERATOR_VOICE,
+    cut_off,
+    drop_unheard,
+    interruptions,
     TOPICS as GD_TOPICS,
     build_gd_graph,
     coach_turns,
@@ -312,6 +317,11 @@ def gd_setup(store, resume_file, company, mode):
     custom = st.text_input("Or type your own topic", placeholder="Should exams be open book?")
     length = st.radio("Length", list(GD_LENGTHS), index=1, horizontal=True)
     name = st.text_input("Your name, as the moderator will call you", placeholder="Ananya Rao")
+    live = st.checkbox(
+        "Keep my microphone open so I can cut in anytime",
+        value=True,
+        help="Like a real GD: speak whenever you want, even over someone else. Turn this off to record each point and send it.",
+    )
     consent = st.checkbox("Save my scores and weak areas on this computer")
     st.caption(
         "Your resume is optional here; the moderator only needs your name. "
@@ -340,6 +350,8 @@ def gd_setup(store, resume_file, company, mode):
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         ss.gd = start_gd(topic, default_seats(seats), candidate, max_turns=GD_LENGTHS[length])
+        ss.gd_live = live
+        ss.gd_heard = -1
         ss.audio = []
         ss.played = set()
         ss.stage = "gd"
@@ -381,6 +393,8 @@ def gd_screen():
             elif share > ideal * 1.8:
                 st.caption("You're well over your share. Let someone else in, then build on them.")
         if st.button("End discussion"):
+            if "livemic" in ss:
+                ss.livemic.stop()
             ss.stage = "gd_feedback"
             st.rerun()
     st.markdown('<p class="mi-status">Topic</p>', unsafe_allow_html=True)
@@ -392,6 +406,9 @@ def gd_screen():
     )
     st.markdown(ui.gd_feed(gd["turns"][:-1], name, settings.fillers), unsafe_allow_html=True)
     st.markdown(ui.gd_feed([latest], name, settings.fillers, latest=True), unsafe_allow_html=True)
+    if ss.get("gd_live"):
+        gd_live_panel()
+        return
     voice = gd_voice(latest, gd["seats"])
     key = f"gd:{spoken}"
     if voice:
@@ -436,6 +453,127 @@ def gd_screen():
         st.rerun()
 
 
+LIVE_GAP = {"seat": 1.4, "invited": 8.0, "summary": 25.0}
+
+
+def get_livemic():
+    if "livemic" not in ss:
+        ss.livemic = LiveMic()
+    return ss.livemic
+
+
+def gd_live_panel():
+    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+
+    mic = get_livemic()
+    ctx = webrtc_streamer(
+        key="gd_live_mic",
+        mode=WebRtcMode.SENDRECV,
+        audio_frame_callback=mic,
+        async_processing=False,
+        media_stream_constraints={
+            "video": False,
+            "audio": {"echoCancellation": True, "noiseSuppression": True, "autoGainControl": True},
+        },
+        translations={"start": "Join the discussion", "stop": "Leave", "select_device": "Choose microphone"},
+    )
+    if not ctx.state.playing:
+        st.markdown(
+            '<p class="mi-cue">Click Join the discussion and allow the microphone.</p>'
+            '<p class="mi-note">Your microphone stays open the whole time. Start talking whenever you want, '
+            "even while someone else is speaking, and they will stop for you. Headphones help the app tell "
+            "your voice apart from the speakers.</p>",
+            unsafe_allow_html=True,
+        )
+        return
+    gd_live_loop()
+
+
+def synth_pcm(turn, seats):
+    voice = gd_voice(turn, seats)
+    try:
+        audio = speak(turn["text"], voice["voice"], voice["rate"], voice["pitch"])
+        return decode_to_pcm(audio)
+    except Exception:
+        ss.notice = "The voice service didn't respond, so read each point on screen."
+        seconds = max(2.0, 0.33 * len(turn["text"].split()))
+        return np.zeros(int(48000 * seconds), np.int16)
+
+
+def take_utterance(app, gd, mic, utterances):
+    heard = ss.get("gd_heard", -1)
+    texts, words, offset = [], [], 0.0
+    with st.spinner("Listening back to your point..."):
+        for utt in utterances:
+            stt = transcribe(utt["wav"], settings)
+            checked = check_answer(stt, 0)
+            if checked["status"] == "silent":
+                continue
+            texts.append(checked["transcript"])
+            words += [{**w, "start": w["start"] + offset, "end": w["end"] + offset} for w in checked["words"]]
+            offset += utt["seconds"] + 0.5
+            ss.audio.append(utt["wav"])
+    if not texts:
+        return False
+    cut = next((u["cut"] for u in utterances if u.get("cut")), None)
+    state = drop_unheard(gd, heard)
+    interrupted = ""
+    if cut and cut.get("play_id") is not None:
+        state, interrupted = cut_off(state, cut["play_id"], cut["fraction"])
+    with st.spinner("The group is responding..."):
+        ss.gd = speak_turn(app, state, " ".join(texts), words, len(ss.audio) - 1, interrupted)
+    ss.gd_heard = len(state["turns"])
+    return True
+
+
+@st.fragment(run_every=0.4)
+def gd_live_loop():
+    gd = ss.gd
+    mic = get_livemic()
+    app = build_gd_graph(get_llm(), seat_llm, settings)
+    status = mic.poll()
+    if status["utterances"]:
+        if take_utterance(app, gd, mic, status["utterances"]):
+            if ss.gd.get("finished"):
+                mic.stop()
+                ss.stage = "gd_feedback"
+            st.rerun(scope="app")
+        return
+    latest = len(gd["turns"]) - 1
+    heard = ss.get("gd_heard", -1)
+    if heard < latest and not status["speaking"]:
+        turn = gd["turns"][latest]
+        ss.gd_heard = latest
+        if turn["speaker"] != CANDIDATE:
+            mic.play(synth_pcm(turn, gd["seats"]), latest)
+            status = mic.poll()
+    if status["speaking"]:
+        cue = "You're speaking. Take your time; I'll wait until you pause."
+    elif status["playing"]:
+        speaker = gd["turns"][latest]["speaker"]
+        who = "The moderator" if speaker == "Moderator" else speaker.split()[0]
+        cue = f"{who} is speaking. Start talking to cut in."
+    elif gd["phase"] == "summary":
+        cue = "Summarise the discussion now: the main points for and against, and where the group landed."
+    elif gd["awaiting"]:
+        cue = "The floor is yours. Speak whenever you're ready."
+    else:
+        cue = "Jump in now, or the discussion goes on."
+    st.markdown(f'<p class="mi-cue" aria-live="polite">{cue}</p>', unsafe_allow_html=True)
+    if ss.get("notice"):
+        st.caption(ss.notice)
+    if status["playing"] or status["speaking"] or heard < latest:
+        return
+    kind = "summary" if gd["phase"] == "summary" else ("invited" if gd["awaiting"] else "seat")
+    if status["quiet_for"] >= LIVE_GAP[kind]:
+        with st.spinner("The group is talking..."):
+            ss.gd = continue_turn(app, gd)
+        if ss.gd.get("finished"):
+            mic.stop()
+            ss.stage = "gd_feedback"
+        st.rerun(scope="app")
+
+
 def gd_feedback_screen():
     gd = ss.gd
     name = gd["candidate_name"]
@@ -460,6 +598,14 @@ def gd_feedback_screen():
             f'and took {scores["share"]:.0%} of the talking, against a fair share of {scores["ideal_share"]:.0%}.</p>',
             unsafe_allow_html=True,
         )
+        cuts = interruptions(gd)
+        if cuts:
+            names = sorted({c.split()[0] for c in cuts})
+            times = "once" if len(cuts) == 1 else f"{len(cuts)} times"
+            st.markdown(
+                f'<p class="mi-note">You cut in {times}, on {" and ".join(names)}. The note on each point says whether it landed.</p>',
+                unsafe_allow_html=True,
+            )
     with right:
         st.markdown(
             ui.marks_memo(
