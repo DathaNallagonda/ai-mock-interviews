@@ -2,10 +2,20 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from mockint import agents, fluency
+from mockint import agents, body, fluency
 from mockint.config import Settings
 from mockint.llm import ChatModel
 from mockint.scoring import answer_score
+
+SKIPPED = {
+    "technical_accuracy": 0.0,
+    "communication": 0.0,
+    "structure": 0.0,
+    "weak_points": [],
+    "missing": [],
+    "model_answer": "",
+    "summary": "Skipped.",
+}
 
 
 class InterviewState(TypedDict, total=False):
@@ -17,7 +27,11 @@ class InterviewState(TypedDict, total=False):
     turns: list[dict[str, Any]]
     transcript: str
     words: list[dict[str, Any]]
+    body_samples: list[dict[str, Any]]
+    control: str
+    notes: list[str]
     fluency: dict[str, Any]
+    body: dict[str, Any]
     evaluation: dict[str, Any]
     decision: dict[str, str]
     finished: bool
@@ -37,17 +51,34 @@ def start_state(plan: list[dict[str, Any]]) -> InterviewState:
 
 
 def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], round_name: str, benchmark: dict[str, Any]):
-    def analyze_node(state: InterviewState) -> InterviewState:
+    def analyze_fluency_node(state: InterviewState) -> InterviewState:
+        if state.get("control") == "skip" or not state.get("words"):
+            return {"fluency": None}
         return {"fluency": fluency.analyze(state.get("words", []), settings).to_dict()}
 
+    def analyze_body_node(state: InterviewState) -> InterviewState:
+        samples = state.get("body_samples") or []
+        if not samples or state.get("control") == "skip":
+            return {"body": None}
+        return {"body": body.analyze(samples).to_dict()}
+
     def evaluate_node(state: InterviewState) -> InterviewState:
-        evaluation = agents.evaluate_answer(
-            llm, state["current"], state.get("transcript", ""), round_name, profile, benchmark
-        )
+        control = state.get("control")
+        if control == "skip":
+            return {"evaluation": dict(SKIPPED)}
+        transcript = state.get("transcript", "")
+        if control == "dont_know":
+            transcript = (transcript + " (The candidate said they don't know.)").strip()
+        evaluation = agents.evaluate_answer(llm, state["current"], transcript, round_name, profile, benchmark)
+        if control == "dont_know":
+            evaluation.update(technical_accuracy=0.0, structure=0.0, summary="You said you don't know. Study the model answer.")
         return {"evaluation": evaluation}
 
     def decide_node(state: InterviewState) -> InterviewState:
         remaining = len(state["plan"]) - state["index"] - 1
+        if state.get("control") in {"skip", "dont_know"}:
+            action = "next" if remaining else "end"
+            return {"decision": {"action": action, "question": "", "reason": state["control"]}}
         decision = agents.decide_next(
             llm,
             state["current"],
@@ -61,20 +92,28 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
         return {"decision": decision}
 
     def record_node(state: InterviewState) -> InterviewState:
+        control = state.get("control")
+        status = {"skip": "skipped", "dont_know": "dont_know"}.get(control or "", "answered")
+        fluency_report = state.get("fluency")
+        body_report = state.get("body")
         turn = {
             "question": state["current"],
+            "status": status,
             "transcript": state.get("transcript", ""),
-            "fluency": state["fluency"],
+            "fluency": fluency_report,
+            "body": body_report,
+            "notes": state.get("notes", []),
             "evaluation": state["evaluation"],
             "decision": state["decision"],
-            "score": answer_score(state["evaluation"], state["fluency"]),
+            "score": answer_score(state["evaluation"], fluency_report, body_report),
         }
         return {"turns": state["turns"] + [turn]}
 
     def advance_node(state: InterviewState) -> InterviewState:
         decision = state["decision"]
+        reset = {"control": "", "notes": [], "body_samples": [], "transcript": "", "words": []}
         if decision["action"] == "end":
-            return {"finished": True}
+            return {"finished": True, **reset}
         if decision["action"] in {"follow_up", "dig_deeper"}:
             parent = state["current"]
             current = {
@@ -88,6 +127,7 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
                 "current": current,
                 "follow_ups_used": state["follow_ups_used"] + 1,
                 "asked": state["asked"] + [current["text"]],
+                **reset,
             }
         index = state["index"] + 1
         current = state["plan"][index]
@@ -96,16 +136,19 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
             "current": current,
             "follow_ups_used": 0,
             "asked": state["asked"] + [current["text"]],
+            **reset,
         }
 
     graph = StateGraph(InterviewState)
-    graph.add_node("analyze_fluency", analyze_node)
+    graph.add_node("analyze_fluency", analyze_fluency_node)
+    graph.add_node("analyze_body", analyze_body_node)
     graph.add_node("evaluate", evaluate_node)
     graph.add_node("interviewer", decide_node)
     graph.add_node("record", record_node)
     graph.add_node("advance", advance_node)
     graph.set_entry_point("analyze_fluency")
-    graph.add_edge("analyze_fluency", "evaluate")
+    graph.add_edge("analyze_fluency", "analyze_body")
+    graph.add_edge("analyze_body", "evaluate")
     graph.add_edge("evaluate", "interviewer")
     graph.add_edge("interviewer", "record")
     graph.add_edge("record", "advance")
@@ -113,6 +156,22 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
     return graph.compile()
 
 
-def submit_answer(app, state: InterviewState, transcript: str, words: list[dict[str, Any]]) -> InterviewState:
-    result = app.invoke({**state, "transcript": transcript, "words": words})
-    return result
+def submit_answer(
+    app,
+    state: InterviewState,
+    transcript: str,
+    words: list[dict[str, Any]],
+    body_samples: list[dict[str, Any]] | None = None,
+    control: str = "",
+    notes: list[str] | None = None,
+) -> InterviewState:
+    return app.invoke(
+        {
+            **state,
+            "transcript": transcript,
+            "words": words,
+            "body_samples": body_samples or [],
+            "control": control,
+            "notes": notes or [],
+        }
+    )

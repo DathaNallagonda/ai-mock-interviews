@@ -69,6 +69,7 @@ h3 {{ font-weight: 700 !important; font-size: 1.2rem !important; }}
 .mi-memo .track {{ height: 6px; background: {RULE}; border-radius: 3px; }}
 .mi-memo .fill {{ height: 6px; background: {INK}; border-radius: 3px; }}
 .mi-memo .fill.low {{ background: {MARGIN}; }}
+.mi-history td.d {{ color: {INK_SOFT}; width: 7rem; }}
 .mi-note {{ color: {INK_SOFT}; font-size: 0.95rem; }}
 
 @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
@@ -103,9 +104,11 @@ def overall(score: float) -> str:
     return f'<div class="mi-score"><b>{score:.1f}</b><span>out of 10</span></div>'
 
 
-def marks_memo(rows: list[tuple[str, float]]) -> str:
+def marks_memo(rows: list[tuple[str, float | None]]) -> str:
     cells = []
     for label, value in rows:
+        if value is None:
+            continue
         pct = max(0.0, min(100.0, value * 10))
         low = " low" if value < 5 else ""
         cells.append(
@@ -113,3 +116,12 @@ def marks_memo(rows: list[tuple[str, float]]) -> str:
             f'<div class="fill{low}" style="width:{pct:.0f}%"></div></div></td><td class="n">{value:.1f}</td></tr>'
         )
     return f'<table class="mi-memo">{"".join(cells)}</table>'
+
+
+def history_table(rows: list[tuple[str, str, float | None]]) -> str:
+    cells = "".join(
+        f'<tr><td class="d">{html.escape(day)}</td><td>{html.escape(label)}</td>'
+        f'<td class="n">{"" if score is None else f"{score:.1f}"}</td></tr>'
+        for day, label, score in rows
+    )
+    return f'<table class="mi-memo mi-history">{cells}</table>'

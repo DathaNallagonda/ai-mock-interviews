@@ -89,3 +89,35 @@ def test_dont_know_moves_on_without_llm_decision():
     state = submit_answer(app, start_state(plan), "Sorry, I don't know", words_for("Sorry I don't know"))
     assert state["index"] == 1
     assert state["turns"][0]["decision"]["action"] == "next"
+
+
+def test_skip_and_dont_know_controls():
+    plan = [q.to_dict() for q in plan_questions(PROFILE, load_bank(), "TCS", "Technical", "Medium", total=3, seed=1)]
+    llm = FakeLLM([])
+    app = build_graph(llm, Settings(), PROFILE, "Technical", intro_benchmark(PROFILE))
+    state = submit_answer(app, start_state(plan), "", [], control="skip")
+    skipped = state["turns"][0]
+    assert skipped["status"] == "skipped" and skipped["score"]["overall"] == 0.0
+    assert skipped["fluency"] is None and state["index"] == 1
+    state = submit_answer(app, state, "", [], control="dont_know")
+    dont_know = state["turns"][1]
+    assert dont_know["status"] == "dont_know"
+    assert dont_know["evaluation"]["technical_accuracy"] == 0.0
+    assert state["index"] == 2
+
+
+def test_body_samples_feed_the_score():
+    plan = [q.to_dict() for q in plan_questions(PROFILE, load_bank(), "TCS", "Technical", "Medium", total=2, seed=1)]
+    app = build_graph(FakeLLM([{"action": "next"}]), Settings(), PROFILE, "Technical", intro_benchmark(PROFILE))
+    pose = {
+        "nose": (0.5, 0.3, 1.0),
+        "left_shoulder": (0.65, 0.6, 1.0),
+        "right_shoulder": (0.35, 0.6, 1.0),
+        "left_wrist": (0.6, 0.9, 1.0),
+        "right_wrist": (0.4, 0.9, 1.0),
+    }
+    samples = [{"t": i * 0.2, "pose": pose, "face": {"yaw": 0.0, "pitch": 0.5, "iris": 0.0}} for i in range(30)]
+    state = submit_answer(app, start_state(plan), "I am a student", words_for("I am a student"), samples)
+    turn = state["turns"][0]
+    assert turn["body"]["eye_contact_pct"] == 100.0
+    assert turn["score"]["body_language"] == turn["body"]["score"]

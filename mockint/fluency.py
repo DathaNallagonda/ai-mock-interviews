@@ -160,11 +160,12 @@ def analyze(raw_words: list[dict[str, Any]], settings: Settings) -> FluencyRepor
     return report
 
 
-def session_summary(reports: list[dict[str, Any]]) -> dict[str, Any]:
-    total_fillers = sum(r["filler_count"] for r in reports)
-    total_minutes = sum(r["duration_seconds"] for r in reports) / 60
+def session_summary(reports: list[dict[str, Any] | None]) -> dict[str, Any]:
+    indexed = [(i, r) for i, r in enumerate(reports) if r]
+    total_fillers = sum(r["filler_count"] for _, r in indexed)
+    total_minutes = sum(r["duration_seconds"] for _, r in indexed) / 60
     moments = []
-    for index, report in enumerate(reports):
+    for index, report in indexed:
         for moment in report["worst_moments"]:
             moments.append({**moment, "answer_index": index})
     moments.sort(key=lambda m: -m["filler_count"])

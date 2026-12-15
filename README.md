@@ -2,7 +2,7 @@
 
 A voice mock interview coach for Indian placement rounds (TCS, Infosys, Accenture, Wipro, Cognizant). It reads your resume, grills you on your projects, listens to your spoken answers and scores both what you said and how you said it.
 
-This is Phase 1, the MVP: resume agent, voice interview loop, filler-word analysis and a feedback screen.
+Phase 1 (the MVP) and Phase 2 are built: resume agent, voice interview loop, filler-word analysis, webcam body language, a progress store with a coach agent, and session controls.
 
 ## What it does
 
@@ -13,7 +13,10 @@ This is Phase 1, the MVP: resume agent, voice interview loop, filler-word analys
 5. Groq Whisper transcribes the answer and keeps the "um", "basically" and "you know".
 6. The fluency analyzer measures fillers per minute, filler clusters, speaking speed and long pauses.
 7. The evaluator agent scores the content. The interviewer agent decides to follow up, dig deeper, move on or end.
-8. The feedback screen shows scores out of 10, a model answer for each question and your worst filler moments, which you can replay.
+8. If the webcam is on, MediaPipe tracks posture, eye contact and fidgeting while you answer. Video is analysed live and never saved.
+9. Controls during the interview: repeat the question, say "I don't know", skip, a time limit per answer, and a warning when a recording has no speech.
+10. The feedback screen shows scores out of 10, a model answer for each question and your worst filler moments, which you can replay.
+11. The coach agent reviews the session and plans the next one. If you tick the save option, sessions and weak areas go into a local SQLite file (`storage/mockint.db`) and the next interview targets your weak areas. You can delete your saved data from the setup screen.
 
 ## Setup (Windows)
 
@@ -31,7 +34,7 @@ Open `.env` and paste your free Groq key from https://console.groq.com/keys.
 streamlit run app.py
 ```
 
-Allow microphone access when the browser asks.
+Allow microphone and camera access when the browser asks. The first camera start downloads two small MediaPipe models (about 10 MB) into `.cache/models`.
 
 ## Tests
 
@@ -52,6 +55,12 @@ pytest
 | `mockint/agents.py` | Evaluator and interviewer agents |
 | `mockint/graph.py` | LangGraph loop for one answer turn |
 | `mockint/scoring.py` | Rubric score per answer and per session |
+| `mockint/body.py` | Posture, eye contact and fidgeting from landmarks |
+| `mockint/camera.py` | MediaPipe pose and face landmarkers on webcam frames |
+| `mockint/store.py` | SQLite progress store |
+| `mockint/coach.py` | Coach agent that plans the next session |
+| `mockint/controls.py` | Silence detection and the answer time limit |
+| `mockint/ui.py` | Styles and HTML pieces for the screens |
 
 ## Settings
 
@@ -59,7 +68,6 @@ pytest
 
 ## Roadmap
 
-- Phase 2: webcam and body language, SQLite progress store, coach agent, session controls
 - Phase 3: panel mode
 - Phase 4: group discussion mode (LLM council)
 - Phase 5: question harvester, experienced mode, notes retriever, adaptive difficulty, privacy controls
