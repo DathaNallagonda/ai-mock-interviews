@@ -2,7 +2,7 @@
 
 A voice mock interview coach for Indian placement rounds (TCS, Infosys, Accenture, Wipro, Cognizant). It reads your resume, grills you on your projects, listens to your spoken answers and scores both what you said and how you said it.
 
-Phases 1 to 4 are built: resume agent, voice interview loop, filler-word analysis, webcam body language, a progress store with a coach agent, session controls, panel mode and group discussion.
+All five phases are built: resume agent, voice interview loop, filler-word analysis, webcam body language, a progress store with a coach agent, session controls, panel mode, group discussion, adaptive difficulty, experienced mode, a notes retriever, a question harvester with a review queue, and privacy controls.
 
 ## What it does
 
@@ -19,6 +19,11 @@ Phases 1 to 4 are built: resume agent, voice interview loop, filler-word analysi
 11. Panel mode puts two or three interviewers in the room, each with their own voice and style: Priya Sharma (HR Manager), Rajesh Iyer (Technical Lead) and Anil Mehta (Delivery Manager). They take turns and cut in on each other's questions, and the marks sheet shows how each panelist rated you.
 12. The coach agent reviews the session and plans the next one. If you tick the save option, sessions and weak areas go into a local SQLite file (`storage/mockint.db`) and the next interview targets your weak areas. You can delete your saved data from the setup screen.
 13. Group discussion puts you in a GD with three or four AI students: Arjun Reddy (aggressive, for the topic), Kavya Nair (data-driven, against), Rohit Verma (interrupter, middle ground) and Sneha Kulkarni (quiet, balanced). Each seat has its own voice and can run on a different Groq model (`GD_MODELS`). A moderator agent picks who speaks next and leaves gaps for you. You can jump in with a point at any time or let the group go on, and at the end you are asked to summarise. You are marked on when you entered, your share of the talking, how well you engaged with others' points, and fluency, with a note on each point you made.
+14. Adaptive difficulty starts at Medium, moves up a level after a main question scored 7.5 or more, and down after one scored 4.5 or less. The marks sheet shows the path it took.
+15. Experienced mode asks about each job on your resume (what you owned, the numbers behind your highlights) and draws from extra questions on system design, production issues, delivery, notice period and CTC. Easy starter questions are left out, and answers are judged as a working professional's.
+16. Upload your own notes (PDF, TXT or Markdown) and some questions come from them. Answers to questions your notes cover are checked against your notes, and the model answer draws on them. Notes are searched with BM25 in memory and never saved.
+17. The question bank screen lets you add questions you were asked in real interviews, and run the question harvester. Everything new waits in a review queue; only questions you approve are asked in interviews.
+18. Privacy: delete your saved resume analysis, your answer transcripts, or everything about you from the setup screen, and delete a session's recordings from the marks sheet. Video is never saved and recordings never leave the browser tab.
 
 ## Setup (Windows)
 
@@ -37,6 +42,27 @@ streamlit run app.py
 ```
 
 Allow microphone and camera access when the browser asks. The first camera start downloads two small MediaPipe models (about 10 MB) into `.cache/models`.
+
+## Question harvester
+
+The harvester reads the past week's interview-experience posts, asks the LLM to pull out the questions people were actually asked, drops duplicates of questions already in the bank or queue, and adds the rest to the review queue with a link to the post. It only uses sources that allow it:
+
+- Reddit, through the official API. Reddit now approves API access case by case: request access at https://www.reddit.com/prefs/apps, create a "script" app, and put `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` and `REDDIT_USER_AGENT` in `.env`. `HARVEST_SUBREDDITS` sets the subreddits.
+- RSS or Atom feeds you list in `HARVEST_FEEDS` (comma separated), for sites whose terms allow it.
+
+Run it from the question bank screen, or from a terminal:
+
+```powershell
+python -m mockint.harvester
+```
+
+To run it every Sunday at 10 AM with Windows Task Scheduler:
+
+```powershell
+schtasks /create /tn "Mock interview harvester" /sc weekly /d SUN /st 10:00 /tr "\"D:\MOCK INTERVIEW SYSTEM\.venv\Scripts\python.exe\" -m mockint.harvester"
+```
+
+Set the task's "Start in" folder to `D:\MOCK INTERVIEW SYSTEM` in Task Scheduler so it finds `.env`.
 
 ## Tests
 
@@ -64,12 +90,17 @@ pytest
 | `mockint/controls.py` | Silence detection and the answer time limit |
 | `mockint/panel.py` | Panel personas, panel planner and panel turn-taking agent |
 | `mockint/gd.py` | Group discussion seats, moderator agent, contribution judge and GD scoring |
+| `mockint/adaptive.py` | Adaptive difficulty: level rules and the question pool |
+| `mockint/experienced.py` | Experienced-candidate questions and job deep-dives |
+| `mockint/notes.py` | Notes reader, BM25 retriever and questions from notes |
+| `mockint/harvester.py` | Question harvester agent (Reddit API and RSS feeds) |
 | `mockint/ui.py` | Styles and HTML pieces for the screens |
 
 ## Settings
 
-`.env` can override `LLM_MODEL` (default `llama-3.3-70b-versatile`), `STT_MODEL` (default `whisper-large-v3`) and `TTS_VOICE` (default `en-IN-NeerjaNeural`; `en-IN-PrabhatNeural` is the male voice) and `GD_MODELS` (comma-separated Groq models, one per GD seat in turn). Filler words and thresholds are in `mockint/config.py`.
+`.env` can override `LLM_MODEL` (default `llama-3.3-70b-versatile`), `STT_MODEL` (default `whisper-large-v3`) and `TTS_VOICE` (default `en-IN-NeerjaNeural`; `en-IN-PrabhatNeural` is the male voice) `GD_MODELS` (comma-separated Groq models, one per GD seat in turn), and the harvester settings above. Filler words and thresholds are in `mockint/config.py`.
 
-## Roadmap
+## Next
 
-- Phase 5: question harvester, experienced mode, notes retriever, adaptive difficulty, privacy controls
+- First live run with Groq, edge-tts and the webcam on a real laptop, then tune the filler and body-language thresholds on real recordings.
+- Compare Groq Whisper with Sarvam AI on Indian-accented recordings.

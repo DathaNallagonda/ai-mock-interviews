@@ -1,10 +1,12 @@
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from mockint.config import ROOT
+from mockint.config import CACHE_DIR, ROOT
+from mockint.question_bank import BankQuestion
 
 DEFAULT_DB = ROOT / "storage" / "mockint.db"
 
@@ -58,7 +60,28 @@ CREATE TABLE IF NOT EXISTS weak_areas (
     last_seen_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
     UNIQUE (user_id, topic)
 );
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY,
+    company TEXT NOT NULL,
+    round TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'Fresher',
+    difficulty TEXT NOT NULL DEFAULT 'Medium',
+    topic TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    text_key TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL
+);
 """
+
+QUESTION_SOURCES = {"harvested", "user-submitted", "generated", "handpicked"}
+REVIEW_STATUSES = {"pending", "approved", "rejected"}
+
+
+def text_key(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
 
 
 def _now() -> str:
@@ -187,3 +210,93 @@ class Store:
     def delete_user_data(self, user_id: int) -> None:
         self.db.execute("DELETE FROM users WHERE id = ?", (user_id,))
         self.db.commit()
+
+    def delete_resumes(self, user_id: int) -> int:
+        cur = self.db.execute("DELETE FROM resumes WHERE user_id = ?", (user_id,))
+        self.db.commit()
+        clear_resume_cache()
+        return cur.rowcount
+
+    def delete_answers(self, user_id: int) -> int:
+        cur = self.db.execute(
+            "UPDATE answers SET transcript = NULL, audio_path = NULL, video_path = NULL"
+            " WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
+            (user_id,),
+        )
+        self.db.commit()
+        return cur.rowcount
+
+    def saved_counts(self, user_id: int) -> dict[str, int]:
+        one = lambda sql: self.db.execute(sql, (user_id,)).fetchone()[0]
+        return {
+            "resumes": one("SELECT COUNT(*) FROM resumes WHERE user_id = ?"),
+            "sessions": one("SELECT COUNT(*) FROM sessions WHERE user_id = ?"),
+            "transcripts": one(
+                "SELECT COUNT(*) FROM answers WHERE transcript IS NOT NULL AND transcript != ''"
+                " AND session_id IN (SELECT id FROM sessions WHERE user_id = ?)"
+            ),
+        }
+
+    def add_question(
+        self,
+        text: str,
+        company: str = "Any",
+        round_name: str = "Technical",
+        topic: str = "",
+        difficulty: str = "Medium",
+        source: str = "user-submitted",
+        source_url: str = "",
+        role: str = "Fresher",
+        status: str = "pending",
+    ) -> int | None:
+        key = text_key(text)
+        if not key or source not in QUESTION_SOURCES or status not in REVIEW_STATUSES:
+            return None
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO questions (company, round, role, difficulty, topic, text, text_key, source, source_url,"
+            " review_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (company or "Any", round_name, role, difficulty.capitalize(), topic.lower(), text.strip(), key, source, source_url, status, _now()),
+        )
+        self.db.commit()
+        return cur.lastrowid if cur.rowcount else None
+
+    def questions(self, status: str | None = None) -> list[dict[str, Any]]:
+        if status:
+            rows = self.db.execute("SELECT * FROM questions WHERE review_status = ? ORDER BY id", (status,))
+        else:
+            rows = self.db.execute("SELECT * FROM questions ORDER BY id")
+        return [dict(r) for r in rows]
+
+    def review_question(self, question_id: int, status: str, **changes: str) -> None:
+        if status not in REVIEW_STATUSES:
+            raise ValueError(status)
+        allowed = {k: v for k, v in changes.items() if k in {"company", "round", "difficulty", "topic", "text"} and v}
+        if "text" in allowed:
+            allowed["text_key"] = text_key(allowed["text"])
+        sets = ", ".join([f"{k} = ?" for k in allowed] + ["review_status = ?"])
+        self.db.execute(f"UPDATE questions SET {sets} WHERE id = ?", (*allowed.values(), status, question_id))
+        self.db.commit()
+
+    def approved_bank(self) -> list[BankQuestion]:
+        return [
+            BankQuestion(
+                company=r["company"],
+                round=r["round"],
+                role=r["role"],
+                difficulty=r["difficulty"],
+                topic=r["topic"],
+                text=r["text"],
+                source=r["source"],
+                source_url=r["source_url"],
+                id=100000 + r["id"],
+            )
+            for r in self.questions("approved")
+        ]
+
+
+def clear_resume_cache() -> int:
+    removed = 0
+    for path in CACHE_DIR.glob("resume_*.json"):
+        path.unlink(missing_ok=True)
+        removed += 1
+    return removed

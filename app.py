@@ -1,3 +1,4 @@
+import html
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -8,6 +9,10 @@ from mockint import ui
 from mockint.coach import focus_from_history, review_session
 from mockint.config import get_settings
 from mockint.controls import check_answer, format_seconds
+from mockint import adaptive
+from mockint.experienced import bank_for_mode
+from mockint.notes import NotesIndex, notes_questions
+from mockint.store import clear_resume_cache
 from mockint.gd import (
     CANDIDATE,
     MODERATOR_VOICE,
@@ -115,8 +120,27 @@ def progress_section(store):
         plan = store.latest_coach_plan(user_id)
         if plan and plan.get("plan"):
             st.markdown(f"**Next session.** {plan['plan']}")
-        if st.button("Delete my saved data", key="delete_user"):
+        counts = store.saved_counts(user_id)
+        st.markdown(
+            f'<p class="mi-note">Saved on this computer: {counts["resumes"]} resume analysis'
+            f'{"" if counts["resumes"] == 1 else "es"}, {counts["sessions"]} session'
+            f'{"" if counts["sessions"] == 1 else "s"}, {counts["transcripts"]} answer transcript'
+            f'{"" if counts["transcripts"] == 1 else "s"}. Recordings and video are never saved.</p>',
+            unsafe_allow_html=True,
+        )
+        resume_col, answers_col, all_col = st.columns(3)
+        if resume_col.button("Delete my resume", key="delete_resume", disabled=not counts["resumes"]):
+            store.delete_resumes(user_id)
+            ss.privacy_notice = "Deleted your saved resume analysis."
+            st.rerun()
+        if answers_col.button("Delete my answer transcripts", key="delete_answers", disabled=not counts["transcripts"]):
+            store.delete_answers(user_id)
+            ss.privacy_notice = "Deleted your answer transcripts. Your scores and weak areas are kept."
+            st.rerun()
+        if all_col.button("Delete everything about me", key="delete_user"):
             store.delete_user_data(user_id)
+            clear_resume_cache()
+            ss.privacy_notice = f"Deleted everything saved for {name}."
             st.rerun()
 
 
@@ -131,12 +155,22 @@ def setup_screen():
         st.error("Add your Groq key to start. Copy .env.example to .env, then paste the key from console.groq.com/keys.")
         return
     store = get_store()
+    if ss.get("privacy_notice"):
+        st.success(ss.pop("privacy_notice"))
     progress_section(store)
-    bank = bank_cached()
+    if st.button("Question bank: add questions and review new ones"):
+        ss.stage = "bank"
+        st.rerun()
     left, right = st.columns(2)
     with left:
         resume_file = st.file_uploader("Upload your resume (PDF)", type=["pdf"])
-        mode = st.radio("Mode", ["Fresher", "Experienced"], horizontal=True)
+        mode = st.radio(
+            "Mode",
+            ["Fresher", "Experienced"],
+            horizontal=True,
+            help="Experienced mode asks about your jobs, system design, production issues and notice period.",
+        )
+        bank = bank_for_mode(bank_cached() + store.approved_bank(), mode)
         interview_format = st.radio("Format", ["1-on-1", "Panel", "Group discussion"])
         company = st.selectbox("Target company", companies(bank))
         if interview_format == "Group discussion":
@@ -158,19 +192,28 @@ def setup_screen():
             gd_setup(store, resume_file, company, mode)
         return
     with right:
-        difficulty = st.selectbox("Difficulty", [*DIFFICULTIES, "Adaptive"], index=1)
+        difficulty = st.selectbox(
+            "Difficulty",
+            [*DIFFICULTIES, "Adaptive"],
+            index=3,
+            help="Adaptive starts at Medium, moves up after a strong answer and down after a weak one.",
+        )
         total = st.slider("Number of main questions", 3, 10, settings.max_main_questions)
         limit_label = st.selectbox("Time limit per answer", list(TIME_LIMITS), index=3)
         topics = st.text_input("Topics to practise (comma separated)", placeholder="SQL, OOP, Java")
         weak = st.text_input("Known weak areas (comma separated)", placeholder="DBMS, system design")
+        note_files = st.file_uploader(
+            "Your own notes (optional)",
+            type=["pdf", "txt", "md"],
+            accept_multiple_files=True,
+            help="Some questions come from your notes, and answers are checked against them. Notes stay in this tab only.",
+        )
         camera = st.checkbox("Use my webcam to check posture and eye contact", value=True)
         consent = st.checkbox("Save my resume analysis, scores and weak areas on this computer")
         st.caption(
             "Video is analysed live and never saved. Recordings stay in this browser tab. "
             "Answers are sent to Groq only to transcribe and score them."
         )
-    if mode == "Experienced":
-        st.info("Experienced mode is coming in a later phase. For now you get fresher-level questions.")
     ready = resume_file is not None
     if st.button("Start interview", type="primary", disabled=not ready):
         with st.spinner("Reading your resume and planning your questions..."):
@@ -178,7 +221,7 @@ def setup_screen():
             if not text:
                 st.error("No text found in that PDF. Try a text-based resume, not a scanned image.")
                 return
-            profile = analyze_resume(text, get_llm(), use_cache=consent)
+            profile = {**analyze_resume(text, get_llm(), use_cache=consent), "mode": mode}
             benchmark = intro_benchmark(profile)
             user_id = None
             remembered: list[str] = []
@@ -209,6 +252,30 @@ def setup_screen():
                     focus_topics=topics.split(","),
                     weak_areas=weak.split(",") + remembered,
                 )
+            focus = topics.split(",") + weak.split(",") + remembered
+            notes_index = NotesIndex.from_files([(f.name, f.getvalue()) for f in note_files or []])
+            items = [q.to_dict() for q in plan]
+            if len(notes_index):
+                extra = notes_questions(get_llm(), notes_index, focus, max(1, total // 3))
+                asker = next((p.name for p in panel if p.round == "Technical"), "")
+                for offset, item in enumerate(extra):
+                    slot = min(len(items) - 1, 2 + offset * 2)
+                    if items[slot]["kind"] == "bank":
+                        items[slot] = {**item, "asker": items[slot].get("asker") or asker}
+                    else:
+                        items.insert(slot, {**item, "asker": asker})
+                items = items[:total]
+            pool = None
+            if difficulty == "Adaptive":
+                rounds = sorted({p.round for p in panel}) if panel else [round_name]
+                pool = adaptive.build_pool(
+                    bank,
+                    company,
+                    rounds,
+                    {t.strip().lower() for t in focus if t.strip()},
+                    skip_resume_topics=bool(profile.get("projects")),
+                )
+        ss.notes_index = notes_index if len(notes_index) else None
         ss.profile = profile
         ss.benchmark = benchmark
         ss.user_id = user_id
@@ -225,8 +292,8 @@ def setup_screen():
             "time_limit": TIME_LIMITS[limit_label],
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        ss.plan = [q.to_dict() for q in plan]
-        ss.state = start_state(ss.plan)
+        ss.plan = items
+        ss.state = start_state(ss.plan, pool, adaptive.START_LEVEL)
         ss.audio = []
         ss.played = set()
         ss.stage = "interview"
@@ -458,6 +525,7 @@ def gd_feedback_screen():
         st.info(rev["model_point"])
     with st.expander("The full discussion"):
         st.markdown(ui.gd_feed(gd["turns"], name, settings.fillers), unsafe_allow_html=True)
+    recordings_controls()
     st.button("Start a new session", type="primary", on_click=reset)
 
 
@@ -508,7 +576,9 @@ def interview_screen():
     state = ss.state
     config = ss.config
     panel = ss.get("panel") or []
-    app = build_graph(get_llm(), settings, ss.profile, config["round"], ss.benchmark, panel or None)
+    app = build_graph(
+        get_llm(), settings, ss.profile, config["round"], ss.benchmark, panel or None, ss.get("notes_index")
+    )
     current = state["current"]
     speaker = find_panelist(panel, current.get("asker", "")) if panel else None
     turn_no = len(state["turns"])
@@ -517,6 +587,8 @@ def interview_screen():
         st.subheader(f"{config['company']} panel" if panel else f"{config['company']} {config['round']} round")
         st.write(ss.profile["name"])
         st.progress((state["index"] + 1) / len(state["plan"]), text=f"Question {state['index'] + 1} of {len(state['plan'])}")
+        if state.get("level"):
+            st.caption(f"Adaptive difficulty: now at {state['level']}")
         if ss.get("remembered"):
             st.caption("Targeting your weak areas: " + ", ".join(ss.remembered[:4]))
         with st.expander("Intro benchmark"):
@@ -540,6 +612,8 @@ def interview_screen():
     with main:
         follow = current["kind"] == "follow_up"
         about = f" about {current['project']}" if current.get("project") else ""
+        if current.get("source") == "notes":
+            about = " from your notes"
         status = f"Follow-up{about}" if follow else f"Question {state['index'] + 1} of {len(state['plan'])}{about}"
         if speaker:
             st.markdown(ui.panel_strip(panel, speaker["name"]), unsafe_allow_html=True)
@@ -617,6 +691,12 @@ def feedback_screen():
             f'{summary["fillers_per_minute"]} filler words a minute overall.</p>',
             unsafe_allow_html=True,
         )
+        path = ss.state.get("levels")
+        if path:
+            st.markdown(
+                f'<p class="mi-note">Adaptive difficulty went {" to ".join([adaptive.START_LEVEL, *path])}.</p>',
+                unsafe_allow_html=True,
+            )
     with right:
         st.markdown(ui.marks_memo(memo_rows(totals)), unsafe_allow_html=True)
     if ss.get("panel"):
@@ -692,11 +772,103 @@ def feedback_screen():
             if evaluation["missing"]:
                 st.markdown("**A strong answer would add.** " + "; ".join(evaluation["missing"]))
             if evaluation["model_answer"]:
-                st.markdown("**A model answer**")
+                st.markdown("**A model answer, checked against your notes**" if evaluation.get("from_notes") else "**A model answer**")
                 st.info(evaluation["model_answer"])
             for flag in (flu["flags"] if flu else []) + ((turn.get("body") or {}).get("flags") or []):
                 st.markdown(f"- {flag}")
+    recordings_controls()
     st.button("Start a new interview", type="primary", on_click=reset)
+
+
+def recordings_controls():
+    if any(ss.get("audio") or []):
+        if st.button("Delete this session's recordings"):
+            ss.audio = [None] * len(ss.audio)
+            st.rerun()
+        st.caption("Recordings live only in this browser tab and are gone when you close it.")
+    elif ss.get("audio"):
+        st.caption("This session's recordings are deleted.")
+
+
+QUESTION_ROUNDS = ["HR", "Technical", "Managerial"]
+
+
+def bank_screen():
+    store = get_store()
+    st.title("Question bank")
+    st.markdown(
+        '<p class="mi-lede">Add questions you were asked in real interviews, collect new ones from interview-experience '
+        "posts, and approve what goes into your mock interviews.</p>",
+        unsafe_allow_html=True,
+    )
+    if st.button("Back to setup"):
+        ss.stage = "setup"
+        st.rerun()
+    if ss.get("bank_notice"):
+        st.success(ss.pop("bank_notice"))
+    seed = bank_cached()
+    pending = store.questions("pending")
+    approved = store.questions("approved")
+    st.markdown(
+        f'<p class="mi-note">{len(seed)} questions in the starter bank, {len(approved)} approved by you, '
+        f"{len(pending)} waiting for review.</p>",
+        unsafe_allow_html=True,
+    )
+    add, harvest_col = st.columns(2, gap="large")
+    with add:
+        st.subheader("Add a question you were asked")
+        with st.form("submit_question", clear_on_submit=True):
+            text = st.text_area("Question", placeholder="Why did you choose Flask over Django for your project?")
+            a, b, c = st.columns(3)
+            company = a.selectbox("Company", ["Any", *companies(seed)])
+            round_name = b.selectbox("Round", QUESTION_ROUNDS, index=1)
+            difficulty = c.selectbox("Difficulty", DIFFICULTIES, index=1)
+            topic = st.text_input("Topic", placeholder="project")
+            if st.form_submit_button("Add to review queue", type="primary"):
+                if not text.strip():
+                    ss.bank_notice = "Type the question first, then add it."
+                    st.rerun()
+                added = store.add_question(
+                    text, company=company, round_name=round_name, topic=topic, difficulty=difficulty
+                )
+                ss.bank_notice = "Added to the review queue." if added else "That question is already in the queue."
+                st.rerun()
+    with harvest_col:
+        st.subheader("Collect new questions")
+        st.markdown(
+            "The harvester reads this week's interview-experience posts from Reddit and the feeds you list in "
+            "`.env`, pulls out the questions people were asked, drops duplicates and adds the rest here for review."
+        )
+        if st.button("Collect now"):
+            from mockint.harvester import run
+
+            with st.spinner("Reading this week's posts..."):
+                result = run()
+            message = f"Read {result['posts']} posts, found {result['found']} questions, {result['queued']} new."
+            ss.bank_notice = " ".join([message, *result["notes"]])
+            st.rerun()
+        st.caption("To run it every week, see the README section on the question harvester.")
+    st.subheader("Waiting for review")
+    if not pending:
+        st.markdown("Nothing to review. New questions you add or collect show up here.")
+    for q in pending:
+        with st.container(border=True):
+            st.markdown(f"<p class=\"mi-queue-q\">{html.escape(q['text'])}</p>", unsafe_allow_html=True)
+            meta = f"{q['company']}, {q['round']}, {q['difficulty']}" + (f", {q['topic']}" if q["topic"] else "")
+            origin = "you added it" if q["source"] == "user-submitted" else "collected"
+            url = q["source_url"] if q["source_url"].startswith("https://") else ""
+            link = f' from <a href="{html.escape(url)}" target="_blank" rel="noopener">this post</a>' if url else ""
+            st.markdown(f'<p class="mi-note">{html.escape(meta)}. {origin.capitalize()}{link}.</p>', unsafe_allow_html=True)
+            a, b, c, ok, no = st.columns([2, 2, 2, 1.4, 1.4])
+            company = a.text_input("Company", q["company"], key=f"qc{q['id']}")
+            round_name = b.selectbox("Round", QUESTION_ROUNDS, index=QUESTION_ROUNDS.index(q["round"]) if q["round"] in QUESTION_ROUNDS else 1, key=f"qr{q['id']}")
+            difficulty = c.selectbox("Difficulty", DIFFICULTIES, index=DIFFICULTIES.index(q["difficulty"]) if q["difficulty"] in DIFFICULTIES else 1, key=f"qd{q['id']}")
+            if ok.button("Approve", key=f"qa{q['id']}", type="primary", use_container_width=True):
+                store.review_question(q["id"], "approved", company=company, round=round_name, difficulty=difficulty)
+                st.rerun()
+            if no.button("Reject", key=f"qx{q['id']}", use_container_width=True):
+                store.review_question(q["id"], "rejected")
+                st.rerun()
 
 
 {
@@ -705,4 +877,5 @@ def feedback_screen():
     "feedback": feedback_screen,
     "gd": gd_screen,
     "gd_feedback": gd_feedback_screen,
+    "bank": bank_screen,
 }[ss.stage]()

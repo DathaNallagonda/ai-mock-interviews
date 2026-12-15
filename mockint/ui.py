@@ -96,6 +96,7 @@ h3 {{ font-weight: 700 !important; font-size: 1.2rem !important; }}
 .mi-line.me .mi-sheet {{ margin: 0; }}
 .mi-feed.latest .mi-line {{ border-top: 2px solid {INK}; }}
 .mi-feed.latest .said {{ font-size: 1.2rem; }}
+.mi-queue-q {{ font-weight: 700; font-size: 1.06rem; color: {GRAPHITE}; margin: 0 0 0.2rem; }}
 .mi-cue {{ font-weight: 700; color: {INK}; font-size: 1.06rem; margin: 1rem 0 0.2rem; }}
 @media (max-width: 640px) {{ .mi-line {{ grid-template-columns: 1fr; }} }}
 

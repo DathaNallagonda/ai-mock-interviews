@@ -14,6 +14,8 @@ missing: list of short strings, what a strong answer would have included
 model_answer: a strong 80-120 word answer the candidate could give, in simple Indian English, true to their resume
 summary: one sentence verdict
 If an intro benchmark is given, also return intro: {structure: 0-10, length: 0-10, points_covered: list, points_missed: list}.
+If candidate_level is Experienced, judge them as a working professional: expect ownership, real examples from their job, trade-offs and numbers.
+If reference_notes are given, they are the candidate's own study notes: use them as the reference for correctness and draw the model answer from them when they fit.
 Be strict but fair, like a TCS or Infosys panel. Keep every string short."""
 
 INTERVIEWER_SYSTEM = """You are the interviewer agent in an Indian placement mock interview, a calm but probing panelist.
@@ -35,9 +37,11 @@ def evaluate_answer(
     round_name: str,
     profile: dict[str, Any],
     benchmark: dict[str, Any] | None = None,
+    reference_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     context = {
         "round": round_name,
+        "candidate_level": profile.get("mode", "Fresher"),
         "question": question["text"],
         "question_kind": question["kind"],
         "project": question.get("project", ""),
@@ -46,6 +50,8 @@ def evaluate_answer(
     }
     if question["kind"] == "intro" and benchmark:
         context["intro_benchmark"] = benchmark["points"]
+    if reference_notes:
+        context["reference_notes"] = reference_notes
     raw = llm.json(EVALUATOR_SYSTEM, json.dumps(context), max_tokens=900)
     return normalize_evaluation(raw, question["kind"] == "intro" and benchmark is not None)
 

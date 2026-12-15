@@ -2,7 +2,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from mockint import agents, body, fluency, panel as panel_mod
+from mockint import adaptive, agents, body, fluency, notes as notes_mod, panel as panel_mod
 from mockint.config import Settings
 from mockint.llm import ChatModel
 from mockint.scoring import answer_score
@@ -35,11 +35,16 @@ class InterviewState(TypedDict, total=False):
     evaluation: dict[str, Any]
     decision: dict[str, str]
     finished: bool
+    pool: dict[str, list[dict[str, Any]]]
+    level: str
+    levels: list[str]
 
 
-def start_state(plan: list[dict[str, Any]]) -> InterviewState:
+def start_state(
+    plan: list[dict[str, Any]], pool: dict[str, list[dict[str, Any]]] | None = None, level: str = ""
+) -> InterviewState:
     first = plan[0]
-    return {
+    state: InterviewState = {
         "plan": plan,
         "index": 0,
         "current": first,
@@ -48,6 +53,9 @@ def start_state(plan: list[dict[str, Any]]) -> InterviewState:
         "turns": [],
         "finished": False,
     }
+    if pool:
+        state.update(pool=pool, level=level or adaptive.START_LEVEL, levels=[])
+    return state
 
 
 def build_graph(
@@ -57,6 +65,7 @@ def build_graph(
     round_name: str,
     benchmark: dict[str, Any],
     panel: list[dict[str, Any]] | None = None,
+    notes_index: "notes_mod.NotesIndex | None" = None,
 ):
     def analyze_fluency_node(state: InterviewState) -> InterviewState:
         if state.get("control") == "skip" or not state.get("words"):
@@ -80,7 +89,10 @@ def build_graph(
         if panel:
             member = panel_mod.find_panelist(panel, state["current"].get("asker", ""))
             round_for = member["round"] if member else round_name
-        evaluation = agents.evaluate_answer(llm, state["current"], transcript, round_for, profile, benchmark)
+        reference = notes_mod.reference_for(notes_index, state["current"]["text"])
+        evaluation = agents.evaluate_answer(llm, state["current"], transcript, round_for, profile, benchmark, reference)
+        if reference:
+            evaluation["from_notes"] = True
         if control == "dont_know":
             evaluation.update(technical_accuracy=0.0, structure=0.0, summary="You said you don't know. Study the model answer.")
         return {"evaluation": evaluation}
@@ -147,11 +159,25 @@ def build_graph(
             }
         index = state["index"] + 1
         current = state["plan"][index]
+        extra: InterviewState = {}
+        if state.get("pool"):
+            score = adaptive.main_question_score(state["turns"], state["follow_ups_used"] + 1)
+            level = adaptive.next_level(state["level"], score)
+            if current["kind"] == "bank" and current.get("source") != "notes":
+                member = panel_mod.find_panelist(panel, current.get("asker", "")) if panel else None
+                pick = adaptive.draw(state["pool"], member["round"] if member else round_name, level, state["asked"])
+                if pick:
+                    current = {**pick, "asker": current.get("asker", "")}
+                    plan = list(state["plan"])
+                    plan[index] = current
+                    extra["plan"] = plan
+            extra.update(level=level, levels=state.get("levels", []) + [level])
         return {
             "index": index,
             "current": current,
             "follow_ups_used": 0,
             "asked": state["asked"] + [current["text"]],
+            **extra,
             **reset,
         }
 

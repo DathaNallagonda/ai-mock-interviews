@@ -2,6 +2,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Any
 
+from mockint.experienced import experience_questions
 from mockint.question_bank import BankQuestion, filter_bank
 
 INTRO_TEXT = "Tell me about yourself."
@@ -31,6 +32,19 @@ class PlannedQuestion:
 
 def _project_questions(profile: dict[str, Any], limit: int) -> list[PlannedQuestion]:
     planned = []
+    if profile.get("mode") == "Experienced":
+        for item in experience_questions(profile, limit):
+            planned.append(
+                PlannedQuestion(
+                    text=item["text"],
+                    kind="project",
+                    source="resume",
+                    topic=item["topic"],
+                    project=item["project"],
+                    cross_questions=item["cross_questions"],
+                )
+            )
+        limit = max(0, limit - len(planned))
     for project in profile.get("projects", [])[:limit]:
         opener = (
             project["questions"][0]
