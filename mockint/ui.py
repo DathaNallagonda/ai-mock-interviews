@@ -77,6 +77,28 @@ h3 {{ font-weight: 700 !important; font-size: 1.2rem !important; }}
 .mi-seat.on b {{ color: {INK}; font-weight: 700; }}
 .mi-note {{ color: {INK_SOFT}; font-size: 0.95rem; }}
 
+.mi-table {{ display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1.4rem; }}
+.mi-plate {{
+    min-width: 8.5rem; padding: 0.45rem 0.8rem; background: #fff; border: 1px solid {RULE};
+    border-bottom: 4px solid {RULE}; border-radius: 4px; line-height: 1.25;
+}}
+.mi-plate b {{ display: block; font-family: 'Martel', Georgia, serif; font-weight: 700; color: {GRAPHITE}; font-size: 0.98rem; }}
+.mi-plate span {{ color: {INK_SOFT}; font-size: 0.88rem; }}
+.mi-plate.on {{ border-bottom-color: {INK}; }}
+.mi-plate.on b {{ color: {INK}; }}
+.mi-plate.you {{ border-bottom-color: {MARIGOLD}; }}
+.mi-feed {{ max-width: 80ch; margin: 0 0 0.4rem; }}
+.mi-line {{ display: grid; grid-template-columns: 8.5rem 1fr; gap: 0 1rem; padding: 0.5rem 0; border-top: 1px solid {RULE}; }}
+.mi-line .who {{ font-weight: 700; color: {INK_SOFT}; font-size: 0.95rem; padding-top: 0.15rem; }}
+.mi-line .said {{ font-size: 1.04rem; line-height: 1.55; color: {GRAPHITE}; }}
+.mi-line.mod .said {{ color: {INK_SOFT}; font-style: italic; }}
+.mi-line.me .who {{ color: {INK}; }}
+.mi-line.me .mi-sheet {{ margin: 0; }}
+.mi-feed.latest .mi-line {{ border-top: 2px solid {INK}; }}
+.mi-feed.latest .said {{ font-size: 1.2rem; }}
+.mi-cue {{ font-weight: 700; color: {INK}; font-size: 1.06rem; margin: 1rem 0 0.2rem; }}
+@media (max-width: 640px) {{ .mi-line {{ grid-template-columns: 1fr; }} }}
+
 @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
 @media (max-width: 640px) {{ h1 {{ font-size: 2rem !important; }} .mi-score b {{ font-size: 3.2rem; }} }}
 </style>
@@ -138,3 +160,30 @@ def panel_strip(panel: list[dict], active: str) -> str:
         for p in panel
     )
     return f'<div class="mi-panel" aria-label="Interview panel">{seats}</div>'
+
+
+def gd_table(seats: list[dict], candidate_name: str, active: str) -> str:
+    plates = "".join(
+        f'<div class="mi-plate{" on" if s["name"] == active else ""}"><b>{html.escape(s["name"])}</b>'
+        f'<span>{html.escape(s["style"].capitalize())}</span></div>'
+        for s in seats
+    )
+    me = "on you" if active == "candidate" else "you"
+    plates += f'<div class="mi-plate {me}"><b>{html.escape(candidate_name)}</b><span>You</span></div>'
+    return f'<div class="mi-table" aria-label="Participants">{plates}</div>'
+
+
+def gd_feed(turns: list[dict], candidate_name: str, fillers: list[str], latest: bool = False) -> str:
+    lines = []
+    for turn in turns:
+        if turn["speaker"] == "candidate":
+            who, cls = candidate_name.split()[0], "me"
+            said = answer_sheet(turn["text"], fillers)
+        else:
+            who = turn["speaker"].split()[0] if turn["kind"] != "moderator" else "Moderator"
+            cls = "mod" if turn["kind"] == "moderator" else "seat"
+            said = html.escape(turn["text"])
+        lines.append(f'<div class="mi-line {cls}"><div class="who">{html.escape(who)}</div><div class="said">{said}</div></div>')
+    if not lines:
+        return ""
+    return f'<div class="mi-feed{" latest" if latest else ""}">{"".join(lines)}</div>'

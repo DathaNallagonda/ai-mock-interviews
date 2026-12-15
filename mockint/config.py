@@ -40,6 +40,17 @@ class Settings:
     fast_wpm: float = 170.0
     max_main_questions: int = 6
     max_follow_ups: int = 2
+    gd_models: list[str] = field(
+        default_factory=lambda: [
+            m.strip()
+            for m in os.getenv(
+                "GD_MODELS",
+                "llama-3.3-70b-versatile,openai/gpt-oss-120b,llama-3.1-8b-instant,openai/gpt-oss-20b",
+            ).split(",")
+            if m.strip()
+        ]
+    )
+    gd_turn_delay: float = 0.6
 
 
 def get_settings() -> Settings:

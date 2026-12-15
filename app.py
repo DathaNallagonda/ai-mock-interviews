@@ -8,6 +8,22 @@ from mockint import ui
 from mockint.coach import focus_from_history, review_session
 from mockint.config import get_settings
 from mockint.controls import check_answer, format_seconds
+from mockint.gd import (
+    CANDIDATE,
+    MODERATOR_VOICE,
+    TOPICS as GD_TOPICS,
+    build_gd_graph,
+    coach_turns,
+    continue_turn,
+    default_seats,
+    discussion_turns,
+    pick_topic,
+    review,
+    score_gd,
+    speak_turn,
+    start_gd,
+    talk_share,
+)
 from mockint.graph import build_graph, start_state, submit_answer
 from mockint.llm import GroqChat
 from mockint.panel import default_panel, find_panelist, plan_panel, scores_by_panelist
@@ -25,6 +41,8 @@ ss = st.session_state
 ss.setdefault("stage", "setup")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
+MODERATOR_PICKS = "Let the moderator pick"
+GD_LENGTHS = {"Short, about 8 points": 8, "Standard, about 12 points": 12, "Long, about 16 points": 16}
 TIME_LIMITS = {"No limit": 0, "1 minute": 60, "1.5 minutes": 90, "2 minutes": 120, "3 minutes": 180}
 
 
@@ -119,9 +137,12 @@ def setup_screen():
     with left:
         resume_file = st.file_uploader("Upload your resume (PDF)", type=["pdf"])
         mode = st.radio("Mode", ["Fresher", "Experienced"], horizontal=True)
-        interview_format = st.radio("Format", ["1-on-1", "Panel", "Group discussion (coming soon)"])
+        interview_format = st.radio("Format", ["1-on-1", "Panel", "Group discussion"])
         company = st.selectbox("Target company", companies(bank))
-        if interview_format == "Panel":
+        if interview_format == "Group discussion":
+            round_name = "Group discussion"
+            panel_size = 0
+        elif interview_format == "Panel":
             panel_size = st.radio(
                 "Panel",
                 [2, 3],
@@ -132,6 +153,10 @@ def setup_screen():
         else:
             panel_size = 0
             round_name = st.selectbox("Round", ROUNDS, index=1)
+    if interview_format == "Group discussion":
+        with right:
+            gd_setup(store, resume_file, company, mode)
+        return
     with right:
         difficulty = st.selectbox("Difficulty", [*DIFFICULTIES, "Adaptive"], index=1)
         total = st.slider("Number of main questions", 3, 10, settings.max_main_questions)
@@ -146,7 +171,7 @@ def setup_screen():
         )
     if mode == "Experienced":
         st.info("Experienced mode is coming in a later phase. For now you get fresher-level questions.")
-    ready = resume_file is not None and interview_format in {"1-on-1", "Panel"}
+    ready = resume_file is not None
     if st.button("Start interview", type="primary", disabled=not ready):
         with st.spinner("Reading your resume and planning your questions..."):
             text = extract_text(resume_file.getvalue())
@@ -206,6 +231,234 @@ def setup_screen():
         ss.played = set()
         ss.stage = "interview"
         st.rerun()
+
+
+def gd_setup(store, resume_file, company, mode):
+    seats = st.radio(
+        "Other participants",
+        [3, 4],
+        index=1,
+        format_func=lambda n: f"{n} AI students, {n + 1} people in all",
+        horizontal=True,
+    )
+    topic_choice = st.selectbox("Topic", [MODERATOR_PICKS, *GD_TOPICS])
+    custom = st.text_input("Or type your own topic", placeholder="Should exams be open book?")
+    length = st.radio("Length", list(GD_LENGTHS), index=1, horizontal=True)
+    name = st.text_input("Your name, as the moderator will call you", placeholder="Ananya Rao")
+    consent = st.checkbox("Save my scores and weak areas on this computer")
+    st.caption(
+        "Your resume is optional here; the moderator only needs your name. "
+        "Your recordings are sent to Groq only to transcribe them."
+    )
+    if mode == "Experienced":
+        st.info("Experienced mode is coming in a later phase. The discussion runs at campus level for now.")
+    if st.button("Start the discussion", type="primary", disabled=not (name.strip() or resume_file)):
+        candidate = name.strip()
+        if not candidate:
+            with st.spinner("Reading your name from the resume..."):
+                text = extract_text(resume_file.getvalue())
+                candidate = analyze_resume(text, get_llm(), use_cache=consent)["name"] if text else "Candidate"
+        topic = custom.strip() or (pick_topic() if topic_choice == MODERATOR_PICKS else topic_choice)
+        ss.user_id = store.user(candidate, mode) if consent else None
+        ss.profile = {"name": candidate}
+        ss.config = {
+            "company": company,
+            "round": "Group discussion",
+            "difficulty": "campus",
+            "mode": mode,
+            "format": "Group discussion",
+            "camera": False,
+            "consent": consent,
+            "time_limit": 0,
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        ss.gd = start_gd(topic, default_seats(seats), candidate, max_turns=GD_LENGTHS[length])
+        ss.audio = []
+        ss.played = set()
+        ss.stage = "gd"
+        st.rerun()
+
+
+def seat_llm(index):
+    models = settings.gd_models or [settings.llm_model]
+    model = models[index % len(models)]
+    cache = ss.setdefault("seat_llms", {})
+    if model not in cache:
+        cache[model] = GroqChat(settings, model=model)
+    return cache[model]
+
+
+def gd_voice(turn, seats):
+    if turn["kind"] == "moderator":
+        return MODERATOR_VOICE
+    seat = next((s for s in seats if s["name"] == turn["speaker"]), None)
+    return {"voice": seat["voice"], "rate": seat["rate"], "pitch": seat["pitch"]} if seat else None
+
+
+def gd_screen():
+    gd = ss.gd
+    name = gd["candidate_name"]
+    app = build_gd_graph(get_llm(), seat_llm, settings)
+    spoken = len(gd["turns"])
+    with st.sidebar:
+        st.subheader("Group discussion")
+        st.write(name)
+        done = len(discussion_turns(gd["turns"]))
+        st.progress(min(1.0, done / gd["max_turns"]), text=f"{done} of {gd['max_turns']} points made")
+        share = talk_share(gd["turns"])
+        ideal = 1 / (len(gd["seats"]) + 1)
+        st.metric("Your share of the talking", f"{share:.0%}", help=f"A fair share in this group is about {ideal:.0%}.")
+        if any(t["speaker"] == CANDIDATE for t in gd["turns"]):
+            if share < ideal * 0.6:
+                st.caption("You're under your fair share. Come in on the next point.")
+            elif share > ideal * 1.8:
+                st.caption("You're well over your share. Let someone else in, then build on them.")
+        if st.button("End discussion"):
+            ss.stage = "gd_feedback"
+            st.rerun()
+    st.markdown('<p class="mi-status">Topic</p>', unsafe_allow_html=True)
+    st.markdown(ui.question(gd["topic"]), unsafe_allow_html=True)
+    latest = gd["turns"][-1]
+    st.markdown(
+        ui.gd_table(gd["seats"], name, latest["speaker"] if latest["kind"] != "moderator" else ""),
+        unsafe_allow_html=True,
+    )
+    st.markdown(ui.gd_feed(gd["turns"][:-1], name, settings.fillers), unsafe_allow_html=True)
+    st.markdown(ui.gd_feed([latest], name, settings.fillers, latest=True), unsafe_allow_html=True)
+    voice = gd_voice(latest, gd["seats"])
+    key = f"gd:{spoken}"
+    if voice:
+        try:
+            audio = speak(latest["text"], voice["voice"], voice["rate"], voice["pitch"])
+            first_play = key not in ss.played
+            ss.played.add(key)
+            st.audio(audio, format="audio/mp3", autoplay=first_play)
+        except Exception:
+            st.warning("The voice service didn't respond, so read the last point above.")
+    if ss.get("notice"):
+        st.warning(ss.pop("notice"))
+    if gd["phase"] == "summary":
+        prompt = "Summarise the discussion: the main points for and against, and where the group landed."
+    elif gd["awaiting"]:
+        prompt = "The floor is open to you. Make your point, or let the others go on."
+    else:
+        prompt = "Jump in now if you have something to add, or let the discussion go on."
+    st.markdown(f'<p class="mi-cue">{prompt}</p>', unsafe_allow_html=True)
+    recording = st.audio_input("Record your point", key=f"gd_point_{spoken}")
+    add, cont, _ = st.columns([3, 3, 4])
+    moved = False
+    if add.button("Add my point", type="primary", disabled=recording is None, use_container_width=True):
+        audio_bytes = recording.getvalue()
+        with st.spinner("Listening back to your point..."):
+            stt = transcribe(audio_bytes, settings)
+            checked = check_answer(stt, 0)
+            if checked["status"] == "silent":
+                ss.notice = "I didn't hear anything in that recording. Record your point again."
+            else:
+                ss.audio.append(audio_bytes)
+                ss.gd = speak_turn(app, gd, checked["transcript"], checked["words"], len(ss.audio) - 1)
+                moved = True
+    label = "Finish" if gd["phase"] == "summary" else "Let them go on"
+    if cont.button(label, use_container_width=True):
+        with st.spinner("The group is talking..."):
+            ss.gd = continue_turn(app, gd)
+        moved = True
+    if moved or ss.get("notice"):
+        if ss.gd.get("finished"):
+            ss.stage = "gd_feedback"
+        st.rerun()
+
+
+def gd_feedback_screen():
+    gd = ss.gd
+    name = gd["candidate_name"]
+    st.title("Your group discussion marks")
+    mine = [t for t in gd["turns"] if t["speaker"] == CANDIDATE and t["text"]]
+    if not mine:
+        st.info("You didn't make a point in this discussion, so there's nothing to mark. In a real GD, silence is the one sure way to be screened out.")
+        st.button("Start again", type="primary", on_click=reset)
+        return
+    scores = score_gd(gd)
+    if "gd_review" not in ss:
+        with st.spinner("The moderator is writing up your review..."):
+            ss.gd_review = review(get_llm(), gd)
+    rev = ss.gd_review
+    left, right = st.columns([2, 3], gap="large")
+    with left:
+        st.markdown(ui.overall(scores["overall"]), unsafe_allow_html=True)
+        first = scores["first_position"]
+        entry = "You opened the discussion" if first == 0 else f"You first spoke after {first} point{'s' if first != 1 else ''}"
+        st.markdown(
+            f'<p class="mi-note">{entry}. You made {scores["contributions"]} point{"s" if scores["contributions"] != 1 else ""} '
+            f'and took {scores["share"]:.0%} of the talking, against a fair share of {scores["ideal_share"]:.0%}.</p>',
+            unsafe_allow_html=True,
+        )
+    with right:
+        st.markdown(
+            ui.marks_memo(
+                [
+                    ("Entry", scores["entry"]),
+                    ("Talk share", scores["talk_share"]),
+                    ("Engaging with others", scores["interaction"]),
+                    ("Fluency and fillers", scores["fluency"]),
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
+    if rev["summary"]:
+        st.markdown(rev["summary"])
+    good, better = st.columns(2, gap="large")
+    with good:
+        if rev["strengths"]:
+            st.subheader("What worked")
+            for item in rev["strengths"]:
+                st.markdown(f"- {item}")
+    with better:
+        if rev["improve"]:
+            st.subheader("What to change")
+            for item in rev["improve"]:
+                st.markdown(f"- {item}")
+    turns = coach_turns(gd, scores)
+    coach = coach_and_save(turns, {"overall": scores["overall"], **{k: scores[k] for k in ("entry", "talk_share", "interaction", "fluency")}})
+    if coach:
+        st.subheader("Your next session")
+        if coach["plan"]:
+            st.markdown(coach["plan"])
+        for tip in coach["tips"]:
+            st.markdown(f"- {tip}")
+    st.subheader("Point by point")
+    moves = {
+        "builds_on": "built on",
+        "counters": "countered",
+        "new_point": "new point",
+        "summary": "summary",
+        "repeat": "repeated an earlier point",
+        "off_topic": "off topic",
+    }
+    for i, turn in enumerate(mine):
+        j = turn["judgment"]
+        how = moves.get(j["move"], j["move"])
+        if j["refers_to"] and j["move"] in {"builds_on", "counters"}:
+            how = f"{how} {j['refers_to']}"
+        with st.expander(f"Point {i + 1}, {how}   {j['quality']:g}/10"):
+            st.markdown(ui.answer_sheet(turn["text"], settings.fillers), unsafe_allow_html=True)
+            index = turn.get("audio_index")
+            if index is not None and index < len(ss.audio):
+                st.audio(ss.audio[index], format="audio/wav")
+            if j["note"]:
+                st.markdown(f"**Moderator's note.** {j['note']}")
+            flu = turn.get("fluency")
+            if flu:
+                st.markdown(
+                    f'<p class="mi-note">{flu["filler_count"]} filler words, {flu["wpm"]:.0f} words a minute.</p>',
+                    unsafe_allow_html=True,
+                )
+    if rev["model_point"]:
+        st.subheader("A point you could have made")
+        st.info(rev["model_point"])
+    with st.expander("The full discussion"):
+        st.markdown(ui.gd_feed(gd["turns"], name, settings.fillers), unsafe_allow_html=True)
+    st.button("Start a new session", type="primary", on_click=reset)
 
 
 def camera_panel(key):
@@ -446,4 +699,10 @@ def feedback_screen():
     st.button("Start a new interview", type="primary", on_click=reset)
 
 
-{"setup": setup_screen, "interview": interview_screen, "feedback": feedback_screen}[ss.stage]()
+{
+    "setup": setup_screen,
+    "interview": interview_screen,
+    "feedback": feedback_screen,
+    "gd": gd_screen,
+    "gd_feedback": gd_feedback_screen,
+}[ss.stage]()
