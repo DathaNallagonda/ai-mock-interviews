@@ -28,7 +28,7 @@ DEFAULT_FILLERS = [
 @dataclass
 class Settings:
     groq_api_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
-    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "llama-3.3-70b-versatile"))
+    llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "openai/gpt-oss-120b"))
     stt_model: str = field(default_factory=lambda: os.getenv("STT_MODEL", "whisper-large-v3"))
     tts_voice: str = field(default_factory=lambda: os.getenv("TTS_VOICE", "en-IN-NeerjaNeural"))
     fillers: list[str] = field(default_factory=lambda: list(DEFAULT_FILLERS))
@@ -45,7 +45,7 @@ class Settings:
             m.strip()
             for m in os.getenv(
                 "GD_MODELS",
-                "llama-3.3-70b-versatile,openai/gpt-oss-120b,llama-3.1-8b-instant,openai/gpt-oss-20b",
+                "openai/gpt-oss-120b,openai/gpt-oss-20b",
             ).split(",")
             if m.strip()
         ]

@@ -3,7 +3,7 @@ import re
 import time
 from typing import Any, Protocol
 
-from groq import Groq, RateLimitError
+from groq import BadRequestError, Groq, NotFoundError, RateLimitError
 
 from mockint.config import Settings
 
@@ -24,6 +24,14 @@ def parse_json(text: str) -> dict[str, Any]:
         if not match:
             raise
         return json.loads(match.group(0))
+
+
+FALLBACK_MODEL = "openai/gpt-oss-120b"
+
+
+def _model_gone(exc: Exception) -> bool:
+    text = str(exc)
+    return isinstance(exc, NotFoundError) or "model_not_found" in text or "decommissioned" in text
 
 
 class GroqChat:
@@ -61,6 +69,11 @@ class GroqChat:
                     raise
                 time.sleep(delay)
                 delay *= 2
+            except (NotFoundError, BadRequestError) as exc:
+                if not _model_gone(exc) or self.model == FALLBACK_MODEL:
+                    raise
+                self.model = FALLBACK_MODEL
+                return self._complete(system, user, max_tokens, json_mode, temperature)
         return ""
 
     def json(self, system: str, user: str, max_tokens: int = 800) -> dict[str, Any]:

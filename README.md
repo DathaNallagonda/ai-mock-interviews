@@ -98,7 +98,7 @@ pytest
 
 ## Settings
 
-`.env` can override `LLM_MODEL` (default `llama-3.3-70b-versatile`), `STT_MODEL` (default `whisper-large-v3`) and `TTS_VOICE` (default `en-IN-NeerjaNeural`; `en-IN-PrabhatNeural` is the male voice) `GD_MODELS` (comma-separated Groq models, one per GD seat in turn), and the harvester settings above. Filler words and thresholds are in `mockint/config.py`.
+`.env` can override `LLM_MODEL` (default `openai/gpt-oss-120b`; Groq retired the Llama 3.x models in August 2026, and the app falls back to `openai/gpt-oss-120b` if a configured model is gone), `STT_MODEL` (default `whisper-large-v3`) and `TTS_VOICE` (default `en-IN-NeerjaNeural`; `en-IN-PrabhatNeural` is the male voice) `GD_MODELS` (comma-separated Groq models, one per GD seat in turn), and the harvester settings above. Filler words and thresholds are in `mockint/config.py`.
 
 ## Next
 
