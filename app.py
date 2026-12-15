@@ -10,6 +10,7 @@ from mockint.config import get_settings
 from mockint.controls import check_answer, format_seconds
 from mockint.graph import build_graph, start_state, submit_answer
 from mockint.llm import GroqChat
+from mockint.panel import default_panel, find_panelist, plan_panel, scores_by_panelist
 from mockint.planner import plan_questions
 from mockint.question_bank import DIFFICULTIES, ROUNDS, companies, load_bank
 from mockint.resume import analyze_resume, extract_text, intro_benchmark
@@ -118,9 +119,19 @@ def setup_screen():
     with left:
         resume_file = st.file_uploader("Upload your resume (PDF)", type=["pdf"])
         mode = st.radio("Mode", ["Fresher", "Experienced"], horizontal=True)
-        interview_format = st.radio("Format", ["1-on-1", "Panel (coming soon)", "Group discussion (coming soon)"])
+        interview_format = st.radio("Format", ["1-on-1", "Panel", "Group discussion (coming soon)"])
         company = st.selectbox("Target company", companies(bank))
-        round_name = st.selectbox("Round", ROUNDS, index=1)
+        if interview_format == "Panel":
+            panel_size = st.radio(
+                "Panel",
+                [2, 3],
+                format_func=lambda n: "HR and Technical" if n == 2 else "HR, Technical and Managerial",
+                horizontal=True,
+            )
+            round_name = "Panel"
+        else:
+            panel_size = 0
+            round_name = st.selectbox("Round", ROUNDS, index=1)
     with right:
         difficulty = st.selectbox("Difficulty", [*DIFFICULTIES, "Adaptive"], index=1)
         total = st.slider("Number of main questions", 3, 10, settings.max_main_questions)
@@ -135,7 +146,7 @@ def setup_screen():
         )
     if mode == "Experienced":
         st.info("Experienced mode is coming in a later phase. For now you get fresher-level questions.")
-    ready = resume_file is not None and interview_format == "1-on-1"
+    ready = resume_file is not None and interview_format in {"1-on-1", "Panel"}
     if st.button("Start interview", type="primary", disabled=not ready):
         with st.spinner("Reading your resume and planning your questions..."):
             text = extract_text(resume_file.getvalue())
@@ -150,26 +161,40 @@ def setup_screen():
                 user_id = store.user(profile["name"], mode)
                 store.save_resume(user_id, profile, benchmark)
                 remembered = focus_from_history(store.weak_areas(user_id), store.latest_coach_plan(user_id))
-            plan = plan_questions(
-                profile,
-                bank,
-                company,
-                round_name,
-                difficulty,
-                total=total,
-                focus_topics=topics.split(","),
-                weak_areas=weak.split(",") + remembered,
-            )
+            panel = default_panel(panel_size) if panel_size else []
+            if panel:
+                plan = plan_panel(
+                    profile,
+                    bank,
+                    company,
+                    difficulty,
+                    panel,
+                    total=total,
+                    focus_topics=topics.split(","),
+                    weak_areas=weak.split(",") + remembered,
+                )
+            else:
+                plan = plan_questions(
+                    profile,
+                    bank,
+                    company,
+                    round_name,
+                    difficulty,
+                    total=total,
+                    focus_topics=topics.split(","),
+                    weak_areas=weak.split(",") + remembered,
+                )
         ss.profile = profile
         ss.benchmark = benchmark
         ss.user_id = user_id
         ss.remembered = remembered
+        ss.panel = [p.to_dict() for p in panel]
         ss.config = {
             "company": company,
             "round": round_name,
             "difficulty": difficulty,
             "mode": mode,
-            "format": "1-on-1",
+            "format": interview_format,
             "camera": camera,
             "consent": consent,
             "time_limit": TIME_LIMITS[limit_label],
@@ -229,12 +254,14 @@ def run_turn(app, state, audio_bytes, tracker, control=""):
 def interview_screen():
     state = ss.state
     config = ss.config
-    app = build_graph(get_llm(), settings, ss.profile, config["round"], ss.benchmark)
+    panel = ss.get("panel") or []
+    app = build_graph(get_llm(), settings, ss.profile, config["round"], ss.benchmark, panel or None)
     current = state["current"]
+    speaker = find_panelist(panel, current.get("asker", "")) if panel else None
     turn_no = len(state["turns"])
     key = f"{turn_no}:{current['text']}"
     with st.sidebar:
-        st.subheader(f"{config['company']} {config['round']} round")
+        st.subheader(f"{config['company']} panel" if panel else f"{config['company']} {config['round']} round")
         st.write(ss.profile["name"])
         st.progress((state["index"] + 1) / len(state["plan"]), text=f"Question {state['index'] + 1} of {len(state['plan'])}")
         if ss.get("remembered"):
@@ -261,10 +288,17 @@ def interview_screen():
         follow = current["kind"] == "follow_up"
         about = f" about {current['project']}" if current.get("project") else ""
         status = f"Follow-up{about}" if follow else f"Question {state['index'] + 1} of {len(state['plan'])}{about}"
+        if speaker:
+            st.markdown(ui.panel_strip(panel, speaker["name"]), unsafe_allow_html=True)
+            verb = "cuts in" if current.get("cut_in") else ("follows up" if follow else "asks")
+            status = f"{speaker['name']}, {speaker['role']}, {verb}" + ("" if follow else f". {status}")
         st.markdown(f'<p class="mi-status">{status}</p>', unsafe_allow_html=True)
         st.markdown(ui.question(current["text"], follow), unsafe_allow_html=True)
         try:
-            audio = speak(current["text"], settings.tts_voice)
+            if speaker:
+                audio = speak(current["text"], speaker["voice"], speaker["rate"], speaker["pitch"])
+            else:
+                audio = speak(current["text"], settings.tts_voice)
             first_play = key not in ss.played
             ss.played.add(key)
             st.audio(audio, format="audio/mp3", autoplay=first_play)
@@ -326,11 +360,21 @@ def feedback_screen():
         st.markdown(ui.overall(totals["overall"]), unsafe_allow_html=True)
         st.markdown(
             f'<p class="mi-note">{answered} of {len(turns)} questions answered for {ss.config["company"]} '
-            f'{ss.config["round"]}. {summary["fillers_per_minute"]} filler words a minute overall.</p>',
+            f'{"panel" if ss.get("panel") else ss.config["round"]}. '
+            f'{summary["fillers_per_minute"]} filler words a minute overall.</p>',
             unsafe_allow_html=True,
         )
     with right:
         st.markdown(ui.marks_memo(memo_rows(totals)), unsafe_allow_html=True)
+    if ss.get("panel"):
+        ratings = scores_by_panelist(turns)
+        if ratings:
+            st.subheader("How each panelist rated you")
+            roles = {p["name"]: p["role"] for p in ss.panel}
+            st.markdown(
+                ui.marks_memo([(f"{name}, {roles.get(name, '')}", score) for name, score in ratings]),
+                unsafe_allow_html=True,
+            )
     coach = coach_and_save(turns, totals)
     if coach:
         st.subheader("Your next session")
@@ -364,7 +408,9 @@ def feedback_screen():
         flu = turn["fluency"]
         status = turn.get("status", "answered")
         label = {"skipped": "skipped", "dont_know": "said I don't know"}.get(status, f"{score['overall']}/10")
-        with st.expander(f"{i + 1}. {turn['question']['text']}   {label}"):
+        asker = turn["question"].get("asker")
+        prefix = f"{asker}: " if asker else ""
+        with st.expander(f"{i + 1}. {prefix}{turn['question']['text']}   {label}"):
             if status == "skipped":
                 st.markdown("You skipped this question.")
                 continue

@@ -15,6 +15,7 @@ class PlannedQuestion:
     topic: str = ""
     project: str = ""
     cross_questions: list[str] = field(default_factory=list)
+    asker: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -24,6 +25,7 @@ class PlannedQuestion:
             "topic": self.topic,
             "project": self.project,
             "cross_questions": list(self.cross_questions),
+            "asker": self.asker,
         }
 
 

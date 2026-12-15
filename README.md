@@ -2,7 +2,7 @@
 
 A voice mock interview coach for Indian placement rounds (TCS, Infosys, Accenture, Wipro, Cognizant). It reads your resume, grills you on your projects, listens to your spoken answers and scores both what you said and how you said it.
 
-Phase 1 (the MVP) and Phase 2 are built: resume agent, voice interview loop, filler-word analysis, webcam body language, a progress store with a coach agent, and session controls.
+Phases 1 to 3 are built: resume agent, voice interview loop, filler-word analysis, webcam body language, a progress store with a coach agent, session controls, and panel mode.
 
 ## What it does
 
@@ -16,7 +16,8 @@ Phase 1 (the MVP) and Phase 2 are built: resume agent, voice interview loop, fil
 8. If the webcam is on, MediaPipe tracks posture, eye contact and fidgeting while you answer. Video is analysed live and never saved.
 9. Controls during the interview: repeat the question, say "I don't know", skip, a time limit per answer, and a warning when a recording has no speech.
 10. The feedback screen shows scores out of 10, a model answer for each question and your worst filler moments, which you can replay.
-11. The coach agent reviews the session and plans the next one. If you tick the save option, sessions and weak areas go into a local SQLite file (`storage/mockint.db`) and the next interview targets your weak areas. You can delete your saved data from the setup screen.
+11. Panel mode puts two or three interviewers in the room, each with their own voice and style: Priya Sharma (HR Manager), Rajesh Iyer (Technical Lead) and Anil Mehta (Delivery Manager). They take turns and cut in on each other's questions, and the marks sheet shows how each panelist rated you.
+12. The coach agent reviews the session and plans the next one. If you tick the save option, sessions and weak areas go into a local SQLite file (`storage/mockint.db`) and the next interview targets your weak areas. You can delete your saved data from the setup screen.
 
 ## Setup (Windows)
 
@@ -60,6 +61,7 @@ pytest
 | `mockint/store.py` | SQLite progress store |
 | `mockint/coach.py` | Coach agent that plans the next session |
 | `mockint/controls.py` | Silence detection and the answer time limit |
+| `mockint/panel.py` | Panel personas, panel planner and panel turn-taking agent |
 | `mockint/ui.py` | Styles and HTML pieces for the screens |
 
 ## Settings
@@ -68,6 +70,5 @@ pytest
 
 ## Roadmap
 
-- Phase 3: panel mode
 - Phase 4: group discussion mode (LLM council)
 - Phase 5: question harvester, experienced mode, notes retriever, adaptive difficulty, privacy controls

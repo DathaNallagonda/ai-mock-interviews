@@ -2,7 +2,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from mockint import agents, body, fluency
+from mockint import agents, body, fluency, panel as panel_mod
 from mockint.config import Settings
 from mockint.llm import ChatModel
 from mockint.scoring import answer_score
@@ -50,7 +50,14 @@ def start_state(plan: list[dict[str, Any]]) -> InterviewState:
     }
 
 
-def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], round_name: str, benchmark: dict[str, Any]):
+def build_graph(
+    llm: ChatModel,
+    settings: Settings,
+    profile: dict[str, Any],
+    round_name: str,
+    benchmark: dict[str, Any],
+    panel: list[dict[str, Any]] | None = None,
+):
     def analyze_fluency_node(state: InterviewState) -> InterviewState:
         if state.get("control") == "skip" or not state.get("words"):
             return {"fluency": None}
@@ -69,7 +76,11 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
         transcript = state.get("transcript", "")
         if control == "dont_know":
             transcript = (transcript + " (The candidate said they don't know.)").strip()
-        evaluation = agents.evaluate_answer(llm, state["current"], transcript, round_name, profile, benchmark)
+        round_for = round_name
+        if panel:
+            member = panel_mod.find_panelist(panel, state["current"].get("asker", ""))
+            round_for = member["round"] if member else round_name
+        evaluation = agents.evaluate_answer(llm, state["current"], transcript, round_for, profile, benchmark)
         if control == "dont_know":
             evaluation.update(technical_accuracy=0.0, structure=0.0, summary="You said you don't know. Study the model answer.")
         return {"evaluation": evaluation}
@@ -79,8 +90,7 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
         if state.get("control") in {"skip", "dont_know"}:
             action = "next" if remaining else "end"
             return {"decision": {"action": action, "question": "", "reason": state["control"]}}
-        decision = agents.decide_next(
-            llm,
+        args = (
             state["current"],
             state.get("transcript", ""),
             state["evaluation"],
@@ -89,6 +99,10 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
             settings.max_follow_ups,
             remaining,
         )
+        if panel:
+            decision = panel_mod.decide_panel(llm, panel, *args)
+        else:
+            decision = agents.decide_next(llm, *args)
         return {"decision": decision}
 
     def record_node(state: InterviewState) -> InterviewState:
@@ -114,12 +128,14 @@ def build_graph(llm: ChatModel, settings: Settings, profile: dict[str, Any], rou
         reset = {"control": "", "notes": [], "body_samples": [], "transcript": "", "words": []}
         if decision["action"] == "end":
             return {"finished": True, **reset}
-        if decision["action"] in {"follow_up", "dig_deeper"}:
+        if decision["action"] in {"follow_up", "dig_deeper", "cut_in"}:
             parent = state["current"]
             current = {
                 **parent,
                 "text": decision["question"],
                 "kind": "follow_up",
+                "asker": decision.get("speaker") or parent.get("asker", ""),
+                "cut_in": decision["action"] == "cut_in",
                 "parent_kind": parent.get("parent_kind", parent["kind"]),
                 "cross_questions": [q for q in parent.get("cross_questions", []) if q != decision["question"]],
             }

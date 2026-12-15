@@ -70,6 +70,11 @@ h3 {{ font-weight: 700 !important; font-size: 1.2rem !important; }}
 .mi-memo .fill {{ height: 6px; background: {INK}; border-radius: 3px; }}
 .mi-memo .fill.low {{ background: {MARGIN}; }}
 .mi-history td.d {{ color: {INK_SOFT}; width: 7rem; }}
+.mi-panel {{ display: flex; flex-wrap: wrap; gap: 0.6rem 1.6rem; margin: 0 0 1.2rem; }}
+.mi-seat {{ padding: 0.2rem 0 0.2rem 0.7rem; border-left: 3px solid {RULE}; color: {INK_SOFT}; line-height: 1.3; }}
+.mi-seat b {{ display: block; font-weight: 500; color: {GRAPHITE}; }}
+.mi-seat.on {{ border-left-color: {INK}; }}
+.mi-seat.on b {{ color: {INK}; font-weight: 700; }}
 .mi-note {{ color: {INK_SOFT}; font-size: 0.95rem; }}
 
 @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
@@ -125,3 +130,11 @@ def history_table(rows: list[tuple[str, str, float | None]]) -> str:
         for day, label, score in rows
     )
     return f'<table class="mi-memo mi-history">{cells}</table>'
+
+
+def panel_strip(panel: list[dict], active: str) -> str:
+    seats = "".join(
+        f'<div class="mi-seat{" on" if p["name"] == active else ""}"><b>{html.escape(p["name"])}</b>{html.escape(p["role"])}</div>'
+        for p in panel
+    )
+    return f'<div class="mi-panel" aria-label="Interview panel">{seats}</div>'

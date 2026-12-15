@@ -13,8 +13,8 @@ FILLER_PROMPT = (
 )
 
 
-async def _synthesize(text: str, voice: str) -> bytes:
-    communicate = edge_tts.Communicate(text, voice)
+async def _synthesize(text: str, voice: str, rate: str, pitch: str) -> bytes:
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     chunks = []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -23,8 +23,8 @@ async def _synthesize(text: str, voice: str) -> bytes:
 
 
 @lru_cache(maxsize=128)
-def speak(text: str, voice: str) -> bytes:
-    return asyncio.run(_synthesize(text, voice))
+def speak(text: str, voice: str, rate: str = "+0%", pitch: str = "+0Hz") -> bytes:
+    return asyncio.run(_synthesize(text, voice, rate, pitch))
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
