@@ -94,7 +94,34 @@ pytest
 | `mockint/experienced.py` | Experienced-candidate questions and job deep-dives |
 | `mockint/notes.py` | Notes reader, BM25 retriever and questions from notes |
 | `mockint/harvester.py` | Question harvester agent (Reddit API and RSS feeds) |
+| `mockint/hosting.py` | Sign-in, admin list and TURN settings for the hosted app |
 | `mockint/ui.py` | Styles and HTML pieces for the screens |
+
+## Hosting on Streamlit Community Cloud
+
+The hosted app asks everyone to sign in, then to paste their own free Groq key. The key stays in that browser tab and is never saved, so no shared key is ever on the server.
+
+1. On https://share.streamlit.io, sign in with GitHub and click Create app, then Deploy a public app from GitHub.
+2. Repository `DathaNallagonda/ai-mock-interviews`, branch `main`, main file `app.py`. Pick a short app URL.
+3. Open Advanced settings, choose Python 3.12, and paste your secrets (see `.streamlit/secrets.toml.example`):
+
+```toml
+HOSTED = true
+ADMIN_USERS = ["datha"]
+CLOUDFLARE_TURN_KEY_ID = "..."
+CLOUDFLARE_TURN_KEY_API_TOKEN = "..."
+
+[users]
+datha = "a-long-password"
+```
+
+4. Click Deploy. The first build takes several minutes because MediaPipe is large. `packages.txt` installs the system libraries MediaPipe needs.
+
+`[users]` lists who can sign in, as username = password. Only `ADMIN_USERS` see the question bank screen. Each person sees only their own saved progress.
+
+The webcam and the open microphone in group discussion use WebRTC, which needs a TURN relay on most networks. Create a free TURN key in the Cloudflare dashboard under Realtime, TURN Server, and put its key ID and API token in the secrets. Twilio works too, with `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. Without a TURN key the camera may not connect; the record-and-send answer flow still works.
+
+Community Cloud wipes the app's disk when it restarts or sleeps, so saved progress on the hosted app is not permanent.
 
 ## Settings
 

@@ -11,6 +11,7 @@ from mockint.coach import focus_from_history, review_session
 from mockint.config import get_settings
 from mockint.controls import check_answer, format_seconds
 from mockint import adaptive
+from mockint import hosting
 from mockint.experienced import bank_for_mode
 from mockint.livemic import LiveMic, decode_to_pcm
 from mockint.notes import NotesIndex, notes_questions
@@ -35,6 +36,8 @@ from mockint.gd import (
     talk_share,
 )
 from mockint.graph import build_graph, start_state, submit_answer
+from groq import AuthenticationError, Groq, GroqError
+
 from mockint.llm import GroqChat
 from mockint.panel import default_panel, find_panelist, plan_panel, scores_by_panelist
 from mockint.planner import plan_questions
@@ -46,10 +49,17 @@ from mockint.store import Store
 
 st.set_page_config(page_title="AI Mock Interviews", page_icon="🎙️", layout="wide")
 
+secrets = hosting.load_secrets()
+hosting.export_to_env(secrets)
+HOSTED = hosting.is_hosted(secrets)
 settings = get_settings()
 ss = st.session_state
 ss.setdefault("stage", "setup")
 st.markdown(ui.CSS, unsafe_allow_html=True)
+if HOSTED:
+    settings.groq_api_key = ss.get("groq_key", "")
+
+KEEP_ON_RESET = {"tracker", "login", "groq_key"}
 
 MODERATOR_PICKS = "Let the moderator pick"
 GD_LENGTHS = {"Short, about 8 points": 8, "Standard, about 12 points": 12, "Long, about 16 points": 16}
@@ -68,7 +78,7 @@ def get_store():
 
 def reset():
     for key in list(ss.keys()):
-        if key != "tracker":
+        if key not in KEEP_ON_RESET:
             del ss[key]
     ss.stage = "setup"
 
@@ -88,6 +98,83 @@ def get_tracker():
     return ss.tracker
 
 
+def login_screen():
+    st.title("AI Mock Interviews")
+    users = hosting.accounts(secrets)
+    if not users:
+        st.error("Sign-in is not set up yet. The app owner needs to add a [users] table to the app's secrets.")
+        st.stop()
+    with st.form("login_form"):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in", type="primary")
+    if submitted:
+        name = hosting.check_login(username, password, users)
+        if name:
+            ss.login = name
+            st.rerun()
+        st.error("That username and password don't match.")
+    st.stop()
+
+
+def verify_groq_key(key):
+    try:
+        Groq(api_key=key).models.list()
+    except AuthenticationError:
+        return "Groq didn't accept that key. Copy it again from console.groq.com/keys."
+    except GroqError:
+        return "Couldn't reach Groq to check the key. Try again in a moment."
+    return None
+
+
+def forget_llms():
+    for key in ("llm", "seat_llms"):
+        ss.pop(key, None)
+
+
+def account_sidebar():
+    with st.sidebar:
+        st.markdown(f"Signed in as **{html.escape(ss.login)}**")
+        if ss.get("groq_key"):
+            st.caption("Your Groq key is set for this browser tab only. It is never saved.")
+            if st.button("Change my Groq key"):
+                ss.pop("groq_key")
+                forget_llms()
+                st.rerun()
+        if st.button("Sign out"):
+            ss.clear()
+            st.rerun()
+
+
+def groq_key_screen():
+    st.title("Add your Groq key")
+    st.markdown(
+        '<p class="mi-lede">Each person uses their own free Groq key. It stays in this browser tab while you '
+        "practise and is never saved. Get one at console.groq.com/keys.</p>",
+        unsafe_allow_html=True,
+    )
+    with st.form("groq_key_form"):
+        key = st.text_input("Groq API key", type="password", placeholder="gsk_...")
+        submitted = st.form_submit_button("Use this key", type="primary")
+    if submitted:
+        key = key.strip()
+        error = None if hosting.looks_like_groq_key(key) else "Groq keys start with gsk_. Paste the whole key."
+        if not error:
+            with st.spinner("Checking the key with Groq..."):
+                error = verify_groq_key(key)
+        if error:
+            st.error(error)
+        else:
+            ss.groq_key = key
+            forget_llms()
+            st.rerun()
+    st.stop()
+
+
+def candidate_key(name):
+    return ss.login if HOSTED else name
+
+
 def memo_rows(scores):
     rows = [
         ("Technical accuracy", scores["technical_accuracy"]),
@@ -102,6 +189,8 @@ def memo_rows(scores):
 
 def progress_section(store):
     users = store.users()
+    if HOSTED:
+        users = [u for u in users if u["name"] == " ".join(ss.login.split()).title()]
     if not users:
         return
     with st.expander("Your progress so far"):
@@ -127,7 +216,7 @@ def progress_section(store):
             st.markdown(f"**Next session.** {plan['plan']}")
         counts = store.saved_counts(user_id)
         st.markdown(
-            f'<p class="mi-note">Saved on this computer: {counts["resumes"]} resume analysis'
+            f'<p class="mi-note">Saved {"on the server" if HOSTED else "on this computer"}: {counts["resumes"]} resume analysis'
             f'{"" if counts["resumes"] == 1 else "es"}, {counts["sessions"]} session'
             f'{"" if counts["sessions"] == 1 else "s"}, {counts["transcripts"]} answer transcript'
             f'{"" if counts["transcripts"] == 1 else "s"}. Recordings and video are never saved.</p>',
@@ -156,14 +245,14 @@ def setup_screen():
         "asks about your own projects, then a marks sheet with your filler words highlighted.</p>",
         unsafe_allow_html=True,
     )
-    if not settings.groq_api_key:
+    if not settings.groq_api_key and not HOSTED:
         st.error("Add your Groq key to start. Copy .env.example to .env, then paste the key from console.groq.com/keys.")
         return
     store = get_store()
     if ss.get("privacy_notice"):
         st.success(ss.pop("privacy_notice"))
     progress_section(store)
-    if st.button("Question bank: add questions and review new ones"):
+    if (not HOSTED or ss.login in hosting.admins(secrets)) and st.button("Question bank: add questions and review new ones"):
         ss.stage = "bank"
         st.rerun()
     left, right = st.columns(2)
@@ -231,7 +320,7 @@ def setup_screen():
             user_id = None
             remembered: list[str] = []
             if consent:
-                user_id = store.user(profile["name"], mode)
+                user_id = store.user(candidate_key(profile["name"]), mode)
                 store.save_resume(user_id, profile, benchmark)
                 remembered = focus_from_history(store.weak_areas(user_id), store.latest_coach_plan(user_id))
             panel = default_panel(panel_size) if panel_size else []
@@ -336,7 +425,7 @@ def gd_setup(store, resume_file, company, mode):
                 text = extract_text(resume_file.getvalue())
                 candidate = analyze_resume(text, get_llm(), use_cache=consent)["name"] if text else "Candidate"
         topic = custom.strip() or (pick_topic() if topic_choice == MODERATOR_PICKS else topic_choice)
-        ss.user_id = store.user(candidate, mode) if consent else None
+        ss.user_id = store.user(candidate_key(candidate), mode) if consent else None
         ss.profile = {"name": candidate}
         ss.config = {
             "company": company,
@@ -696,6 +785,8 @@ def camera_panel(key):
         st.warning("The body-language models could not load, so this interview runs without the camera.")
         return None
     tracker.mark(key)
+    if HOSTED and not hosting.turn_configured():
+        st.caption("The camera may not connect on some networks until the app owner adds a TURN server.")
     ctx = webrtc_streamer(
         key="camera",
         mode=WebRtcMode.SENDRECV,
@@ -1028,6 +1119,15 @@ def bank_screen():
                 store.review_question(q["id"], "rejected")
                 st.rerun()
 
+
+if HOSTED:
+    if not ss.get("login"):
+        login_screen()
+    account_sidebar()
+    if not ss.get("groq_key"):
+        groq_key_screen()
+    if ss.stage == "bank" and ss.login not in hosting.admins(secrets):
+        ss.stage = "setup"
 
 {
     "setup": setup_screen,
